@@ -120,7 +120,8 @@ export class ArenaView {
     const previous = this.frame;
     const elapsed = previous ? frameTime(frame) - frameTime(previous) : 0;
     const arrival = now - this.receivedAt;
-    if (!this.snapNextFrame && previous && previous.running && frame.running && elapsed > 0 && elapsed <= OBSERVER_INTERVAL_MS * 2
+    if (!this.snapNextFrame && previous && previous.repositionedAtMs === frame.repositionedAtMs
+      && previous.running && frame.running && elapsed > 0 && elapsed <= OBSERVER_INTERVAL_MS * 2
       && arrival <= OBSERVER_INTERVAL_MS * 3) {
       this.previousTime = frameTime(previous);
       this.playbackMs = Math.max(OBSERVER_INTERVAL_MS * .75, Math.min(OBSERVER_INTERVAL_MS, arrival));

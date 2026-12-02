@@ -1,8 +1,92 @@
-import { BOT_LIMITS, DECISION_INTERVAL_MS, MAP_RULES, MAX_CODE_LENGTH, MAX_DECISION_BATCH_MS, PHYSICS, RESPAWN_MS, ROUND_MS } from "../shared/protocol.js";
+import {
+  BOT_LIMITS, DECISION_INTERVAL_MS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, MAP_RULES, MAX_CODE_LENGTH,
+  MAX_DECISION_BATCH_MS, PHYSICS, RESPAWN_MS, ROUND_MS,
+} from "../shared/protocol.js";
 
-export const example = `function decide(state) {
+const ESCAPE_AFTER_MS = 2000;
+const SOURCE_REPOSITORY = "https://github.com/AIME-JF/TankAgent";
+const SOURCE_FILES = [
+  ["策略输入输出与规则常量", "shared/protocol.ts"],
+  ["坦克、炮弹、复活和防僵局", "server/arena.ts"],
+  ["地图生成、墙体与碰撞检测", "server/map.ts"],
+  ["策略校验与 QuickJS 执行限制", "server/bot-worker.ts"],
+  ["比赛推进、调用频率与计分提交", "server/index.ts"],
+] as const;
+
+interface GuideSection {
+  title: string;
+  lines: string[];
+  links?: { label: string; url: string }[];
+}
+
+export const example = `const RADIUS = ${PHYSICS.tankRadius};
+const WATCH_RADIUS = ${DUEL_MOVEMENT_RADIUS};
+const WATCH_CALLS = ${Math.ceil(ESCAPE_AFTER_MS / DECISION_INTERVAL_MS)};
+let anchor, last, detour;
+let stillCalls = 0;
+let side = 1;
+
+function angleDifference(to, from) {
+  return Math.atan2(Math.sin(to - from), Math.cos(to - from));
+}
+
+function clearance({ self, enemies, map }, heading, limit) {
+  const dx = Math.cos(heading);
+  const dy = Math.sin(heading);
+  let safe = 0;
+  for (let probe = Math.min(8, limit); probe > safe; probe = Math.min(probe + 8, limit)) {
+    const x = self.x + dx * probe;
+    const y = self.y + dy * probe;
+    if (x < RADIUS || x > map.width - RADIUS || y < RADIUS || y > map.height - RADIUS) break;
+    if (map.walls.some(w => {
+      const wx = x - Math.max(w.x, Math.min(x, w.x + w.width));
+      const wy = y - Math.max(w.y, Math.min(y, w.y + w.height));
+      return wx * wx + wy * wy <= RADIUS * RADIUS;
+    })) break;
+    if (enemies.some(t => (t.x - x) ** 2 + (t.y - y) ** 2 < (RADIUS * 2) ** 2)) break;
+    safe = probe;
+  }
+  return safe;
+}
+
+function planDetour(state, target, bearing) {
+  const { self } = state;
+  let best, bestScore = -Infinity;
+  for (const delta of [side * 0.9, -side * 0.9, side * 1.55, -side * 1.55, side * 2.3, -side * 2.3, Math.PI]) {
+    const heading = bearing + delta;
+    const room = clearance(state, heading, 48);
+    if (room < 16) continue;
+    const x = self.x + Math.cos(heading) * room;
+    const y = self.y + Math.sin(heading) * room;
+    const advantage = Math.hypot(target.x - self.x, target.y - self.y) - Math.hypot(target.x - x, target.y - y);
+    const score = room + advantage * 0.25 - Math.abs(angleDifference(heading, self.angle)) * 4;
+    if (score > bestScore) {
+      bestScore = score;
+      best = { x, y, heading, calls: 16 };
+    }
+  }
+  side = -side;
+  return best || { x: self.x, y: self.y, heading: self.angle + side * Math.PI / 2, calls: 10, rotateOnly: true };
+}
+
+function decide(state) {
   const { self, enemies, map } = state;
-  if (!enemies.length) return { move: 0, turn: 0, fire: false };
+  if (!last || last.revision !== map.revision || self.hp > last.hp || Math.hypot(self.x - last.x, self.y - last.y) > 48) {
+    anchor = self;
+    stillCalls = 0;
+    detour = undefined;
+  }
+  last = { x: self.x, y: self.y, hp: self.hp, revision: map.revision };
+  if (!enemies.length) {
+    anchor = self;
+    stillCalls = 0;
+    detour = undefined;
+    return { move: 0, turn: 0, fire: false };
+  }
+  if (Math.hypot(self.x - anchor.x, self.y - anchor.y) > WATCH_RADIUS) {
+    anchor = self;
+    stillCalls = 0;
+  } else stillCalls++;
 
   let target = enemies[0];
   let distance = Infinity;
@@ -12,25 +96,35 @@ export const example = `function decide(state) {
   }
 
   const bearing = Math.atan2(target.y - self.y, target.x - self.x);
-  const offset = Math.atan2(Math.sin(bearing - self.angle), Math.cos(bearing - self.angle));
-  const turn = Math.abs(offset) < 0.19 ? 0 : Math.sign(offset);
-  const aheadX = self.x + Math.cos(self.angle) * 20;
-  const aheadY = self.y + Math.sin(self.angle) * 20;
-  const blocked = aheadX < 14 || aheadY < 14 || aheadX > map.width - 14 || aheadY > map.height - 14
-    || map.walls.some(w => {
-      const dx = aheadX - Math.max(w.x, Math.min(aheadX, w.x + w.width));
-      const dy = aheadY - Math.max(w.y, Math.min(aheadY, w.y + w.height));
-      return dx * dx + dy * dy <= 14 * 14;
-    });
-
+  const aim = angleDifference(bearing, self.angle);
+  const canAdvance = Math.abs(aim) < 0.5 && distance > 70;
+  const forward = Math.abs(aim) < 0.5 ? clearance(state, self.angle, 12) >= 8 : false;
+  if (detour && (detour.calls <= 0 || (!detour.rotateOnly && Math.hypot(detour.x - self.x, detour.y - self.y) < 10))) {
+    detour = undefined;
+  }
+  if (!detour && (stillCalls >= WATCH_CALLS || (canAdvance && !forward))) {
+    detour = planDetour(state, target, bearing);
+    stillCalls = 0;
+    anchor = self;
+  }
+  if (detour) {
+    detour.calls--;
+    const heading = detour.rotateOnly ? detour.heading : Math.atan2(detour.y - self.y, detour.x - self.x);
+    const offset = angleDifference(heading, self.angle);
+    return {
+      move: !detour.rotateOnly && Math.abs(offset) < 0.55 && clearance(state, self.angle, 12) >= 8 ? 1 : 0,
+      turn: Math.abs(offset) < 0.21 ? 0 : Math.sign(offset),
+      fire: Math.abs(aim) < 0.17,
+    };
+  }
   return {
-    move: !blocked && distance > 70 && Math.abs(offset) < 0.5 ? 1 : 0,
-    turn,
-    fire: Math.abs(offset) < 0.19,
+    move: forward && canAdvance ? 1 : 0,
+    turn: Math.abs(aim) < 0.21 ? 0 : Math.sign(aim),
+    fire: Math.abs(aim) < 0.21,
   };
 }`;
 
-export function guide(maxTanks: number) {
+export function guide(maxTanks: number): GuideSection[] {
   const p = PHYSICS;
   const m = MAP_RULES;
   return [
@@ -41,11 +135,23 @@ export function guide(maxTanks: number) {
       ],
     },
     {
+      title: "源码参考",
+      lines: [
+        "如果你能打开链接，请先核对 main 分支的实现，确保字段、物理参数、碰撞和执行限制与源码一致。当前参赛上限以本提示给出的线上配置为准。",
+        "如果你无法读取仓库，就使用下方列出的接口与规则。遇到缺失字段时，从可见状态推算，或为策略设计兼容的回退行为。",
+      ],
+      links: [
+        { label: "TankAgent GitHub 仓库", url: SOURCE_REPOSITORY },
+        ...SOURCE_FILES.map(([label, path]) => ({ label, url: `${SOURCE_REPOSITORY}/blob/main/${path}` })),
+      ],
+    },
+    {
       title: "参赛与计分",
       lines: [
         `无需登录即可观战。登录后每人可提交一台坦克，当前赛场上限为 ${maxTanks} 台。坦克由策略控制，关闭网页或退出登录后仍会参赛。主动退场会保留算法与战绩，重新提交可入场。`,
         `每场累计 ${ROUND_MS / 1000} 秒有效对战时间。至少两台已入场坦克时推进计时，复活中的坦克也算在场。少于两台时暂停，人数恢复后续计；下一场编号递增，场次切换也会保留坦克位置、血量和场内炮弹。`,
         `坦克初始有 ${p.hitPoints} 点生命，每次中弹扣 1 点，击毁后 ${RESPAWN_MS / 1000} 秒复活并回满血。复活计时在比赛暂停时也会继续。重生点会尽量远离其他活坦克和弹道，初始朝向地图中心。`,
+        `双车对战时，如果双方连续 ${DUEL_STALEMATE_MS / 1000} 秒各自在半径 ${DUEL_MOVEMENT_RADIUS} 的范围内活动且均未受伤，赛场会重排双方位置并清空在途炮弹。血量与计时保留，重排不计击杀。`,
         "最后一发击毁其他坦克的炮弹为发射者记 1 次击杀。反弹自毁不计分。总击杀包含本场，场均击杀 = 已结算场次击杀数 ÷ 参与的已结算场数。中途入场也可计入该场。",
       ],
     },
@@ -74,8 +180,9 @@ export function guide(maxTanks: number) {
         `超时、抛错或返回无效动作时，该坦克会待机。一次决策批次耗时超过 ${MAX_DECISION_BATCH_MS} 毫秒时整批动作会被丢弃。只使用标准同步 JavaScript，不使用 import、异步函数、网络、文件、DOM、外部依赖或模型 API。`,
         "可以用少量局部变量记录前一帧来估算对手速度，但策略进程重启、重新加载算法或离场都可能丢失记忆。地图和敌人数组长度会变化，避免硬编码敌人数或地图尺寸。限制循环和搜索规模，空敌人或空炮弹数组也必须返回合法动作。",
         "设计时先处理近距离来弹与墙角脱困，再挑选目标、判断射线遮挡、瞄准并开火。比较两个角度时使用 Math.atan2(Math.sin(delta), Math.cos(delta)) 归一化，避免跨越 0 弧度时整圈转向。需要估算反弹时用当前墙体和炮弹方向，并留出碰撞半径。",
+        `用位置范围判断是否停滞。连续约 ${ESCAPE_AFTER_MS / 1000} 秒只在 ${DUEL_MOVEMENT_RADIUS} 单位的小范围内往返时，挑一条通畅的侧向路线，保持同一目标点直到抵达或超时。观察到重生、赛场重排或地图更新时，清掉旧路径和位置缓存。`,
       ],
     },
-    { title: "可运行的最小示例", lines: [example] },
+    { title: "带脱困的可运行示例", lines: [example] },
   ];
 }

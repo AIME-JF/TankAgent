@@ -237,7 +237,7 @@ const simulation = setInterval(() => {
     const change = arena.step();
     const joined = change.participants.filter(id => !marked.has(id));
     dirty ||= arena.running || arena.save().tanks.some(tank => !tank.hp);
-    if (joined.length || change.victims.length || change.closed) {
+    if (joined.length || change.victims.length || change.closed || change.repositioned) {
       store.transaction(() => {
         store.settle(change.playingRound, joined, change.credited, change.closed);
         store.saveArena(arena.save());
@@ -262,9 +262,12 @@ const decisionLoop = setInterval(async () => {
   if (!arena.running || takingDecisions) return;
   takingDecisions = true;
   const startedAt = performance.now();
+  const decisionArena = arena;
+  const lastReposition = decisionArena.lastReposition;
   const batch = [...programs.values()];
   try {
-    const actions = await bots.decide(arena.botWorld(), batch);
+    const actions = await bots.decide(decisionArena.botWorld(), batch);
+    if (arena !== decisionArena || lastReposition !== arena.lastReposition) return;
     for (const bot of batch) if (programs.get(bot.id) !== bot) actions.delete(bot.id);
     arena.setActions(performance.now() - startedAt <= MAX_DECISION_BATCH_MS ? actions : new Map());
   } catch { arena.setActions(new Map()); }

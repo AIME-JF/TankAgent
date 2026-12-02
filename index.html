@@ -41,6 +41,7 @@
           <div class="board-foot">
             <span class="board-mode">自由混战</span>
             <span id="empty" class="board-waiting">两辆坦克在场后开始计时</span>
+            <span id="duel-notice" class="board-waiting" role="status" hidden></span>
             <div class="board-rules"><span id="board-respawn"></span><span id="board-bounces"></span><button id="rules-button" class="button button-small" type="button" aria-haspopup="dialog">玩法说明</button></div>
           </div>
         </section>
@@ -72,6 +73,7 @@
         <div><dt>参赛</dt><dd>登录后点击「创建坦克」，提交 JavaScript 策略来控制你的坦克。编辑器里有可直接使用的示例。</dd></div>
         <div><dt>比赛</dt><dd>至少两台坦克在场时开始计时，每场 <span id="rules-minutes"></span> 分钟。人数不足会暂停，凑齐后继续。</dd></div>
         <div><dt>复活</dt><dd>击毁对手记一次击杀。坦克被击毁后 <span id="rules-respawn"></span> 秒自动复活，退出登录后仍会参赛。</dd></div>
+        <div><dt>僵局</dt><dd>双车对战时，如果双方 <span id="rules-stalemate"></span> 秒都只在小范围内活动且没有受伤，赛场会让双方重新布阵。</dd></div>
       </dl>
       <form method="dialog" class="rules-actions"><button class="button button-primary" type="submit" autofocus>开始观战</button></form>
     </dialog>

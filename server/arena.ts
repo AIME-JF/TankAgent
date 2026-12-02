@@ -1,5 +1,5 @@
 import {
-  IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
+  DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
   type Action, type ArenaFrame, type ArenaMap, type BotWorld, type Point, type ShotEvent, type ShotEventKind,
 } from "../shared/protocol.js";
 import { circleContact, CONTACT_EPSILON, expandMap, includeContact, initialMap, mapContact, obstructed } from "./map.js";
@@ -9,6 +9,7 @@ const { moveSpeed, turnSpeed, shotSpeed, shotRadius, reloadMs, shotAgeMs, shotBo
 const TAU = 2 * Math.PI;
 const CONTACT_CLEARANCE = 1e-5;
 const SHOT_EVENT_WINDOW_MS = OBSERVER_INTERVAL_MS * 3;
+const DUEL_SAFE_DISTANCE = DUEL_MOVEMENT_RADIUS * 3;
 
 interface Tank extends Point {
   id: number;
@@ -25,6 +26,11 @@ interface Shot extends Point {
   vy: number;
   ageMs: number;
   bounces: number;
+}
+
+interface DuelWatch {
+  sinceMs: number;
+  tanks: { id: number; x: number; y: number; hp: number }[];
 }
 
 export interface PersistedArena {
@@ -61,6 +67,8 @@ export class Arena {
   private shotEvents: ShotEvent[] = [];
   private nextShotId: number;
   private elapsedMs: number;
+  private duel?: DuelWatch;
+  private repositionedAtMs?: number;
   map: ArenaMap;
 
   constructor(saved?: PersistedArena) {
@@ -74,6 +82,7 @@ export class Arena {
   get round() { return 1 + Math.floor(this.elapsedMs / ROUND_MS); }
   get entrants() { return this.tanks.size; }
   get running() { return this.entrants >= 2; }
+  get lastReposition() { return this.repositionedAtMs; }
   has(id: number) { return this.tanks.has(id); }
 
   join(id: number) {
@@ -81,10 +90,11 @@ export class Arena {
     const tank: Tank = { id, x: 0, y: 0, angle: 0, hp: 0, respawnMs: 0, reloadMs: 0 };
     this.place(tank);
     this.tanks.set(id, tank);
+    this.duel = undefined;
   }
 
   leave(id: number) {
-    this.tanks.delete(id);
+    if (this.tanks.delete(id)) this.duel = undefined;
     this.moves.delete(id);
     if (this.running) {
       this.shots = this.shots.filter(shot => shot.ownerId !== id || this.endShot(shot, this.elapsedMs));
@@ -116,6 +126,7 @@ export class Arena {
       tanks: Array.from(this.tanks.values(), t => [t.id, Math.round(t.x), Math.round(t.y), Math.round(t.angle * 1000) / 1000, t.hp, t.respawnMs]),
       shots: this.shots.map(s => [s.id, Math.round(s.x), Math.round(s.y)]),
       ...(shotEvents.length ? { shotEvents } : {}),
+      ...(this.repositionedAtMs === undefined ? {} : { repositionedAtMs: this.repositionedAtMs }),
     };
   }
 
@@ -131,6 +142,7 @@ export class Arena {
     const playingRound = this.round;
     const victims: number[] = [];
     const credited: number[] = [];
+    let repositioned = false;
     const participants = this.running ? [...this.tanks.keys()] : [];
     for (const tank of this.tanks.values()) {
       if (tank.hp) continue;
@@ -139,16 +151,20 @@ export class Arena {
     }
     if (this.running) {
       const live = [...this.tanks.values()].filter(tank => tank.hp > 0);
+      const isDuel = this.entrants === 2 && live.length === 2;
+      if (isDuel && !this.duel) this.watchDuel(live);
       const first = live.length ? (this.elapsedMs / STEP_MS) % live.length : 0;
       for (let index = 0; index < live.length; index++) this.move(live[(first + index) % live.length], live);
       this.shots = this.shots.filter(shot => this.advanceShot(shot, live, victims, credited));
       this.elapsedMs += STEP_MS;
+      if (isDuel && live.every(tank => tank.hp > 0)) repositioned = this.checkDuel(live);
+      else this.duel = undefined;
       const cutoff = this.elapsedMs - SHOT_EVENT_WINDOW_MS;
       if (this.shotEvents[0]?.[1] < cutoff) this.shotEvents = this.shotEvents.filter(event => event[1] >= cutoff);
     }
     const closed = this.round !== playingRound;
     const mapChanged = closed && this.growIfNeeded();
-    return { playingRound, participants, closed, mapChanged, victims, credited };
+    return { playingRound, participants, closed, mapChanged, victims, credited, repositioned };
   }
 
   private growIfNeeded() {
@@ -160,7 +176,16 @@ export class Arena {
 
   private place(tank: Tank) {
     const live = [...this.tanks.values()].filter(other => other.id !== tank.id && other.hp > 0);
-    const offset = tank.id % 17;
+    const best = this.findSpawn(tank.id, live, tankRadius * 2 + 4, this.shots);
+    if (!best) return;
+    this.positionTank(tank, best);
+    tank.hp = hitPoints;
+    tank.respawnMs = 0;
+    tank.reloadMs = PHYSICS.spawnReloadMs;
+  }
+
+  private findSpawn(id: number, occupied: Point[], minimumDistance: number, shots: Shot[]) {
+    const offset = id % 17;
     let best: Point | undefined;
     let bestScore = -Infinity;
     for (let y = 30 + offset; y < this.map.height - 30; y += 36) {
@@ -168,23 +193,53 @@ export class Arena {
         if (obstructed(this.map, x, y, tankRadius + 4)) continue;
         const point = { x, y };
         let clearance = 240 ** 2;
-        for (const other of live) clearance = Math.min(clearance, distanceSquared(point, other));
-        if (clearance < (tankRadius * 2 + 4) ** 2) continue;
-        for (const shot of this.shots) clearance = Math.min(clearance, distanceSquared(point, shot) * 3);
-        const variation = (Math.sin(x * 7.15 + y * 6.87 + tank.id + this.elapsedMs) + 1) * 250;
+        for (const other of occupied) clearance = Math.min(clearance, distanceSquared(point, other));
+        if (clearance < minimumDistance ** 2) continue;
+        for (const shot of shots) clearance = Math.min(clearance, distanceSquared(point, shot) * 3);
+        const variation = (Math.sin(x * 7.15 + y * 6.87 + id + this.elapsedMs) + 1) * 250;
         if (clearance + variation <= bestScore) continue;
         best = point;
         bestScore = clearance + variation;
       }
     }
-    if (!best) return;
-    tank.x = best.x;
-    tank.y = best.y;
-    tank.angle = angleWrap(Math.atan2(this.map.height / 2 - best.y, this.map.width / 2 - best.x));
-    tank.hp = hitPoints;
-    tank.respawnMs = 0;
-    tank.reloadMs = PHYSICS.spawnReloadMs;
+    return best;
+  }
+
+  private positionTank(tank: Tank, point: Point) {
+    tank.x = point.x;
+    tank.y = point.y;
+    tank.angle = angleWrap(Math.atan2(this.map.height / 2 - point.y, this.map.width / 2 - point.x));
     this.moves.delete(tank.id);
+  }
+
+  private watchDuel(tanks: Tank[]) {
+    this.duel = { sinceMs: this.elapsedMs, tanks: tanks.map(({ id, x, y, hp }) => ({ id, x, y, hp })) };
+  }
+
+  private checkDuel(tanks: Tank[]) {
+    const watch = this.duel;
+    if (!watch || tanks.some((tank, index) => {
+      const previous = watch.tanks[index];
+      return tank.id !== previous.id || tank.hp < previous.hp
+        || distanceSquared(tank, previous) > DUEL_MOVEMENT_RADIUS ** 2;
+    })) {
+      this.watchDuel(tanks);
+      return false;
+    }
+    if (this.elapsedMs - watch.sinceMs < DUEL_STALEMATE_MS) return false;
+
+    const [first, second] = tanks;
+    const firstSpot = this.findSpawn(first.id, tanks, DUEL_SAFE_DISTANCE, []);
+    const secondSpot = firstSpot && this.findSpawn(second.id, [...tanks, firstSpot], DUEL_SAFE_DISTANCE, []);
+    if (firstSpot && secondSpot) {
+      this.positionTank(first, firstSpot);
+      this.positionTank(second, secondSpot);
+      this.shots = [];
+      this.shotEvents = [];
+      this.repositionedAtMs = this.elapsedMs;
+    }
+    this.watchDuel(tanks);
+    return !!(firstSpot && secondSpot);
   }
 
   private move(tank: Tank, others: Tank[]) {

@@ -6,6 +6,8 @@ export const MAX_TANK_NAME_LENGTH = 24;
 export const DECISION_INTERVAL_MS = 100;
 export const MAX_DECISION_BATCH_MS = 300;
 export const DEFAULT_MAX_TANKS = 24;
+export const DUEL_STALEMATE_MS = 20_000;
+export const DUEL_MOVEMENT_RADIUS = 24;
 export const PHYSICS = {
   stepMs: 25, tankRadius: 14, moveSpeed: 115, turnSpeed: 3.8, hitPoints: 2,
   shotSpeed: 340, shotRadius: 3, muzzleOffset: 19, reloadMs: 550,
@@ -74,6 +76,7 @@ export interface ArenaFrame {
   tanks: TankFrame[];
   shots: ShotFrame[];
   shotEvents?: ShotEvent[];
+  repositionedAtMs?: number;
 }
 
 export function frameTime(frame: ArenaFrame) { return (frame.round - 1) * ROUND_MS + frame.elapsedMs; }

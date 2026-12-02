@@ -1,6 +1,6 @@
 import "./styles.css";
 import {
-  DEFAULT_MAX_TANKS, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
+  DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
   type ArenaFrame, type ArenaMap, type Score, type ServerMessage, type SessionAccount, type TankDetails,
 } from "../shared/protocol.js";
 import { installAdminPanel } from "./admin.js";
@@ -41,6 +41,7 @@ byId("board-respawn").textContent = `${RESPAWN_MS / 1000} 秒复活`;
 byId("board-bounces").textContent = `炮弹最多反弹 ${PHYSICS.shotBounces} 次`;
 byId("rules-minutes").textContent = String(ROUND_MS / 60_000);
 byId("rules-respawn").textContent = String(RESPAWN_MS / 1000);
+byId("rules-stalemate").textContent = String(DUEL_STALEMATE_MS / 1000);
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
 
@@ -141,6 +142,12 @@ function setFrame(frame: ArenaFrame) {
   const waiting = byId("empty");
   waiting.hidden = frame.running;
   waiting.textContent = frame.entrants === 1 ? "还需 1 辆坦克入场" : "两辆坦克在场后开始计时";
+  const repositionNotice = frame.running && frame.repositionedAtMs !== undefined
+    && frameTime(frame) - frame.repositionedAtMs < 5000;
+  const notice = byId("duel-notice");
+  notice.hidden = !repositionNotice;
+  const text = repositionNotice ? "双方已重新布阵" : "";
+  if (notice.textContent !== text) notice.textContent = text;
   view.setFrame(frame);
 }
 
@@ -278,10 +285,11 @@ byId("fill-example").addEventListener("click", () => { code.value = example; cod
 
 function paintGuide(maxTanks: number) {
   const sections = guide(maxTanks);
-  guidePrompt = sections.map(({ title, lines }) => `${title}\n${lines.join("\n")}`).join("\n\n");
+  guidePrompt = sections.map(({ title, lines, links = [] }) =>
+    [title, ...lines, ...links.map(({ label, url }) => `${label} ${url}`)].join("\n")).join("\n\n");
   const content = byId("guide-content");
   content.replaceChildren();
-  for (const { title, lines } of sections) {
+  for (const { title, lines, links } of sections) {
     const section = document.createElement("section");
     const heading = document.createElement("h3");
     heading.textContent = title;
@@ -290,6 +298,21 @@ function paintGuide(maxTanks: number) {
       const paragraph = document.createElement(line === example ? "pre" : "p");
       paragraph.textContent = line;
       section.append(paragraph);
+    }
+    if (links?.length) {
+      const list = document.createElement("ul");
+      list.className = "guide-source-links";
+      for (const { label, url } of links) {
+        const item = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = label;
+        item.append(link);
+        list.append(item);
+      }
+      section.append(list);
     }
     content.append(section);
   }
