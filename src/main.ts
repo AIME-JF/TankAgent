@@ -1,7 +1,7 @@
 import "./styles.css";
 import {
   DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
-  type ArenaFrame, type ArenaMap, type Score, type ServerMessage, type SessionAccount, type TankDetails,
+  type ArenaFrame, type ArenaMap, type AuthSession, type Score, type ServerMessage, type SessionAccount, type TankDetails,
 } from "../shared/protocol.js";
 import { installAdminPanel } from "./admin.js";
 import { ArenaView } from "./arena-view.js";
@@ -10,6 +10,7 @@ import { example, guide } from "./bot-guide.js";
 function byId<T extends HTMLElement = HTMLElement>(id: string) { return document.getElementById(id) as T; }
 const view = new ArenaView(byId<HTMLCanvasElement>("arena"));
 const auth = byId<HTMLDialogElement>("auth");
+const linkDialog = byId<HTMLDialogElement>("feishu-link-dialog");
 const editor = byId<HTMLDialogElement>("editor");
 const rules = byId<HTMLDialogElement>("rules");
 const authButton = byId<HTMLButtonElement>("account-button");
@@ -27,6 +28,7 @@ const ranking = byId<HTMLTableSectionElement>("ranking");
 
 let account: SessionAccount | null = null;
 let feishuEnabled = false;
+let feishuLink: AuthSession["feishuLink"] = null;
 let mode: "login" | "register" = "login";
 let ownTank: TankDetails["tank"] = null;
 let ownScore: Score | null = null;
@@ -45,6 +47,10 @@ byId("rules-stalemate").textContent = String(DUEL_STALEMATE_MS / 1000);
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
 
+class RequestError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 async function request<T>(path: string, method = "GET", payload?: unknown): Promise<T> {
   let response: Response;
   try {
@@ -52,7 +58,7 @@ async function request<T>(path: string, method = "GET", payload?: unknown): Prom
       ...(method === "GET" ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload ?? {}) }) });
   } catch { throw new Error("暂时无法连接竞技场，请重试。"); }
   const result = await response.json() as T & { error?: string };
-  if (!response.ok) throw new Error(result.error ?? "操作失败，请重试。");
+  if (!response.ok) throw new RequestError(result.error ?? "操作失败，请重试。", response.status);
   return result;
 }
 
@@ -164,12 +170,14 @@ function connect() {
   stream.onopen = () => {
     view.resetMotion();
     connection("实时观战", true);
+    void checkCurrentSession();
   };
   stream.onmessage = event => {
     const state = JSON.parse(event.data as string) as ServerMessage;
     if (state.type === "map") setMap(state.map);
     if (state.type === "frame") setFrame(state);
     if (state.type === "scores") setScores(state.scores);
+    if (state.type === "player-deleted") void checkCurrentSession();
   };
   stream.onclose = event => {
     connection(event.code === 1013 ? "观战席已满" : "正在重连", false);
@@ -189,6 +197,7 @@ function chooseMode(next: typeof mode) {
 }
 
 function openAuth() {
+  if (feishuLink) { openFeishuLink(); return; }
   chooseMode("login");
   const feishu = byId<HTMLAnchorElement>("feishu");
   feishu.classList.toggle("unavailable", !feishuEnabled);
@@ -196,6 +205,22 @@ function openAuth() {
   byId("feishu-note").textContent = feishuEnabled ? "仅限本组织飞书账号，授权后使用飞书姓名。" : "飞书登录等待部署配置。";
   if (!auth.open) auth.showModal();
   username.focus();
+}
+
+const linkUsername = byId<HTMLInputElement>("feishu-link-username");
+const linkPassword = byId<HTMLInputElement>("feishu-link-password");
+const linkSubmit = byId<HTMLButtonElement>("feishu-link-submit");
+const linkCreate = byId<HTMLButtonElement>("feishu-link-create");
+
+function openFeishuLink() {
+  if (!feishuLink || linkDialog.open) return;
+  auth.close();
+  linkUsername.value = feishuLink.username;
+  linkPassword.value = "";
+  byId("feishu-link-retry").hidden = true;
+  message("feishu-link-error", "");
+  linkDialog.showModal();
+  linkPassword.focus();
 }
 
 async function loadTank() {
@@ -206,6 +231,20 @@ async function loadTank() {
   ownScore = result?.score ?? null;
   paintAccount();
   for (const row of ranking.rows) row.classList.toggle("your-score", row.dataset.userId === String(account?.id));
+}
+
+async function checkCurrentSession() {
+  const previous = account;
+  if (!previous) return;
+  try {
+    const state = await request<AuthSession>("/api/auth/session");
+    if (account !== previous || state.account?.id === previous.id) return;
+    account = state.account;
+    feishuLink = state.feishuLink;
+    editor.close();
+    await loadTank();
+    if (!account) message("notice", "登录已结束，你仍可继续观战。");
+  } catch { /* A lost connection alone does not invalidate the session. */ }
 }
 
 function prepareEditor() {
@@ -253,21 +292,52 @@ function showRulesOnFirstVisit() {
   rules.showModal();
 }
 
+async function finishSignIn(next: SessionAccount, dialog: HTMLDialogElement) {
+  account = next;
+  feishuLink = null;
+  password.value = "";
+  linkPassword.value = "";
+  dialog.close();
+  await loadTank();
+  if (joinAfterLogin) void openEditor();
+  joinAfterLogin = false;
+}
+
 byId<HTMLFormElement>("auth-form").addEventListener("submit", async event => {
   event.preventDefault();
   message("auth-error", "");
   authSubmit.disabled = true;
   try {
     const result = await request<{ account: SessionAccount }>(`/api/auth/${mode}`, "POST", { username: username.value, password: password.value });
-    account = result.account;
-    password.value = "";
-    auth.close();
-    await loadTank();
-    if (joinAfterLogin) void openEditor();
-    joinAfterLogin = false;
+    await finishSignIn(result.account, auth);
   } catch (error) { message(auth.open ? "auth-error" : "notice", errorText(error)); }
   finally { authSubmit.disabled = false; }
 });
+
+async function completeFeishu(decision: "link" | "create") {
+  if (linkSubmit.disabled || linkCreate.disabled) return;
+  linkSubmit.disabled = linkCreate.disabled = true;
+  message("feishu-link-error", "");
+  byId("feishu-link-retry").hidden = true;
+  try {
+    const payload = decision === "link" ? { decision, password: linkPassword.value } : { decision };
+    const result = await request<{ account: SessionAccount }>("/api/auth/feishu/complete", "POST", payload);
+    await finishSignIn(result.account, linkDialog);
+  } catch (error) {
+    message(linkDialog.open ? "feishu-link-error" : "notice", errorText(error));
+    if (error instanceof RequestError && error.status === 409) {
+      feishuLink = null;
+      byId("feishu-link-retry").hidden = false;
+    }
+    linkPassword.value = "";
+  } finally { linkSubmit.disabled = linkCreate.disabled = false; }
+}
+
+byId<HTMLFormElement>("feishu-link-form").addEventListener("submit", event => {
+  event.preventDefault();
+  void completeFeishu("link");
+});
+linkCreate.addEventListener("click", () => { void completeFeishu("create"); });
 
 logout.addEventListener("click", async () => {
   logout.disabled = true;
@@ -275,6 +345,7 @@ logout.addEventListener("click", async () => {
     await request("/api/auth/logout", "POST");
     const tankContinues = ownTank?.active;
     account = null;
+    feishuLink = null;
     await loadTank();
     message("notice", tankContinues ? "已退出登录，你的坦克仍在赛场。" : "已退出登录，仍可继续观战。");
   } catch (error) { message("notice", errorText(error)); }
@@ -369,18 +440,20 @@ async function initialize() {
   } catch { connection("正在连接", false); }
   connect();
   try {
-    const state = await request<{ account: SessionAccount | null; feishuEnabled: boolean }>("/api/auth/session");
+    const state = await request<AuthSession>("/api/auth/session");
     account = state.account;
     feishuEnabled = state.feishuEnabled;
+    feishuLink = state.feishuLink;
     await loadTank();
     const query = new URLSearchParams(location.search).get("login");
-    if (query) {
+    if (feishuLink) openFeishuLink();
+    else if (query) {
       openAuth();
       const error = query === "tenant" ? "请使用指定组织的飞书账号。"
         : query === "profile" ? "未能从飞书获取你的姓名，请检查飞书资料或联系管理员。" : "飞书登录未完成，请重试。";
       message("auth-error", error);
-      history.replaceState(null, "", "/");
     }
+    if (query) history.replaceState(null, "", "/");
   } catch (error) { message("notice", errorText(error)); }
 }
 

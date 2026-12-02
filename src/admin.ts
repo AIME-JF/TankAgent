@@ -74,7 +74,8 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
       const name = row.insertCell();
       name.textContent = player.username;
       const identity = document.createElement("small");
-      identity.textContent = `${player.login === "feishu" ? "飞书" : "普通账号"} · #${player.id}`;
+      const login = { feishu: "飞书", password: "普通账号", linked: "普通账号 + 飞书" }[player.login];
+      identity.textContent = `${login} · #${player.id}`;
       name.append(identity);
       row.insertCell().textContent = roleNames[player.role];
       row.insertCell().textContent = player.tankName === null ? "—"
@@ -88,6 +89,11 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
           void mutate(`/api/admin/players/${player.id}/role`, "PUT", `确认对「${player.username}」执行「${title}」？`,
             `已对「${player.username}」执行「${title}」。`, { admin });
         });
+        action(actions, "删除玩家", () => {
+          void mutate(`/api/admin/players/${player.id}`, "DELETE",
+            `删除玩家「${player.username}」？此操作会注销其会话，并删除账号、坦克、算法和个人战绩。删除后仍可重新注册。`,
+            "玩家已删除。");
+        }, true);
       }
       if (player.tankName !== null) action(actions, "删除坦克", () => {
         void mutate(`/api/admin/tanks/${player.id}`, "DELETE",
@@ -128,6 +134,11 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
       if (currentTab === "players") {
         const result = await request<{ players: AdminPlayer[]; next: number | null }>(`/api/admin/players?${query}`);
         if (current !== browsing) return;
+        if (!result.players.length && cursors.length > 1) {
+          cursors.pop();
+          await load();
+          return;
+        }
         nextCursor = result.next;
         paintPlayers(result.players);
       } else {

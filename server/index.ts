@@ -105,7 +105,7 @@ app.put("/api/tank", async (req, res) => {
   try {
     const validationError = await bots.validate(code);
     if (validationError) { res.status(422).json({ error: validationError }); return; }
-    if (!account(req)) { res.status(401).json({ error: "登录已过期，请重新登录。" }); return; }
+    if (account(req)?.id !== id) { res.status(401).json({ error: "登录已过期，请重新登录。" }); return; }
     if (!arena.has(id) && arena.entrants >= maxTanks) { res.status(409).json({ error: "赛场的参赛名额已满。" }); return; }
     const before = structuredClone(arena.save());
     try {
@@ -121,17 +121,22 @@ app.put("/api/tank", async (req, res) => {
     res.json({ tank: store.tankProfile(id), score: store.personalScore(id) });
   } finally { editing.delete(id); }
 });
-function detachTank(id: number, remove: boolean) {
+function removeFromArena(id: number, change: () => boolean) {
   const before = structuredClone(arena.save());
   try {
-    store.transaction(() => {
-      store.detachTank(id, remove);
-      arena.leave(id);
-      store.saveArena(arena.save());
+    const changed = store.transaction(() => {
+      if (!change()) return false;
+      if (arena.has(id)) {
+        arena.leave(id);
+        store.saveArena(arena.save());
+      }
+      return true;
     });
+    if (!changed) return false;
   } catch (error) { arena = new Arena(before); throw error; }
   programs.delete(id);
   sendScores();
+  return true;
 }
 
 app.delete("/api/tank", (req, res) => {
@@ -139,7 +144,7 @@ app.delete("/api/tank", (req, res) => {
   if (!user) { res.status(401).json({ error: "请先登录。" }); return; }
   const id = user.id;
   if (editing.has(id)) { res.status(409).json({ error: "算法正在提交，请稍后退场。" }); return; }
-  if (store.tankProfile(id)?.active) detachTank(id, false);
+  if (store.tankProfile(id)?.active) removeFromArena(id, () => store.detachTank(id, false));
   res.json({ tank: store.tankProfile(id), score: store.personalScore(id) });
 });
 
@@ -174,11 +179,21 @@ app.put("/api/admin/players/:id/role", (req, res) => {
   res.json({ ok: true });
 });
 
+app.delete("/api/admin/players/:id", (req, res) => {
+  if (res.locals.role !== "owner") { res.status(403).json({ error: "仅站点所有者可以删除玩家。" }); return; }
+  const id = positiveInteger(req.params.id);
+  if (!id || !removeFromArena(id, () => store.deletePlayer(id))) {
+    res.status(404).json({ error: "该玩家不存在，或是受保护的站点所有者。" }); return;
+  }
+  broadcast({ type: "player-deleted" });
+  res.json({ ok: true });
+});
+
 app.delete("/api/admin/tanks/:id", (req, res) => {
   const id = positiveInteger(req.params.id);
   if (!id || !store.tankProfile(id)) { res.status(404).json({ error: "这台坦克已不存在。" }); return; }
   if (editing.has(id)) { res.status(409).json({ error: "算法正在提交，请稍后删除。" }); return; }
-  detachTank(id, true);
+  removeFromArena(id, () => store.detachTank(id, true));
   res.json({ ok: true });
 });
 

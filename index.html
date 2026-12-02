@@ -90,6 +90,23 @@
       <div class="feishu-row"><a id="feishu" class="button" href="/api/auth/feishu">使用飞书登录</a><p id="feishu-note">仅限本组织飞书账号，授权后使用飞书姓名。</p></div>
     </dialog>
 
+    <dialog id="feishu-link-dialog" aria-labelledby="feishu-link-title">
+      <div class="dialog-head">
+        <div><h2 id="feishu-link-title">绑定已有账号</h2><p>找到同名普通账号。验证原密码后，两种登录方式会共用坦克和战绩。</p></div>
+        <button class="button button-small" data-close="feishu-link-dialog" type="button">关闭</button>
+      </div>
+      <form id="feishu-link-form" class="auth-form">
+        <label for="feishu-link-username">普通账号</label>
+        <input id="feishu-link-username" name="username" autocomplete="username" readonly />
+        <label for="feishu-link-password">原账号密码</label>
+        <input id="feishu-link-password" name="password" type="password" autocomplete="current-password" maxlength="128" required />
+        <p class="form-error" id="feishu-link-error" role="alert" hidden></p>
+        <button id="feishu-link-submit" class="button button-primary" type="submit">验证密码并绑定</button>
+        <button id="feishu-link-create" class="button" type="button">用飞书新建账号</button>
+        <a id="feishu-link-retry" class="button" href="/api/auth/feishu" hidden>重新使用飞书登录</a>
+      </form>
+    </dialog>
+
     <dialog id="editor" class="editor" aria-labelledby="editor-title">
       <div class="dialog-head"><div><h2 id="editor-title">坦克算法</h2><p>编写 JavaScript 策略，驱动你的坦克参赛。</p></div><button class="button button-small" data-close="editor" type="button" aria-label="关闭算法窗口">关闭</button></div>
       <form id="editor-form" class="editor-form">

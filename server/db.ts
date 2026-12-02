@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { AdminPlayer, RoundResult, Score, SessionAccount, TankProfile } from "../shared/protocol.js";
 import type { PersistedArena } from "./arena.js";
 
-export interface User extends SessionAccount { passwordHash: string | null }
+export interface User extends SessionAccount { passwordHash: string | null; hasFeishu: number }
 export interface Program { id: number; code: string }
 
 const colors = ["#b53733", "#237b52", "#295ca6", "#9b5b15", "#754697", "#007d80", "#ae3961", "#555777"];
@@ -30,10 +30,15 @@ export class Store {
         id INTEGER PRIMARY KEY, username TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
         color TEXT NOT NULL, password_hash TEXT, feishu_id TEXT UNIQUE, is_admin INTEGER NOT NULL DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS user_sequence (
+        id INTEGER PRIMARY KEY CHECK (id = 1), last_id INTEGER NOT NULL
+      );
+      INSERT OR IGNORE INTO user_sequence (id, last_id) SELECT 1, coalesce(max(id), 0) FROM users;
       CREATE TABLE IF NOT EXISTS sessions (
         token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires_at);
+      CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
       CREATE TABLE IF NOT EXISTS tanks (
         user_id INTEGER PRIMARY KEY REFERENCES users(id), code TEXT NOT NULL, active INTEGER NOT NULL,
         total_kills INTEGER NOT NULL DEFAULT 0, round_kills INTEGER NOT NULL DEFAULT 0,
@@ -47,6 +52,7 @@ export class Store {
         round INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id), kills INTEGER NOT NULL,
         PRIMARY KEY (round, user_id)
       );
+      CREATE INDEX IF NOT EXISTS round_results_user ON round_results(user_id);
     `);
     this.transaction(() => {
       const users = new Set(this.db.prepare("PRAGMA table_info(users)").all().map(row => row.name));
@@ -65,8 +71,18 @@ export class Store {
 
   userByName(nameKey: string) {
     return this.db.prepare(`
-      SELECT ${this.accountColumns}, u.password_hash AS passwordHash FROM users u WHERE u.name_key = ?
+      SELECT ${this.accountColumns}, u.password_hash AS passwordHash, u.feishu_id IS NOT NULL AS hasFeishu
+      FROM users u WHERE u.name_key = ?
     `).get(this.ownerIdentity, nameKey) as User | undefined;
+  }
+
+  private accountById(id: number) {
+    return this.db.prepare(`SELECT ${this.accountColumns} FROM users u WHERE u.id = ?`)
+      .get(this.ownerIdentity, id) as SessionAccount | undefined;
+  }
+
+  hasFeishu(identity: string) {
+    return !!this.db.prepare("SELECT 1 FROM users WHERE feishu_id = ?").get(identity);
   }
 
   signInFeishu(identity: string, displayName: string): SessionAccount {
@@ -74,19 +90,35 @@ export class Store {
       const nameKey = `feishu:${identity}`;
       const existing = this.db.prepare("SELECT id FROM users WHERE feishu_id = ?").get(identity) as { id: number } | undefined;
       if (!existing) return this.createUser(displayName, nameKey, null, identity);
-      this.db.prepare("UPDATE users SET username = ?, name_key = ? WHERE id = ? AND (username <> ? OR name_key <> ?)")
+      this.db.prepare(`
+        UPDATE users SET username = ?, name_key = CASE WHEN password_hash IS NULL THEN ? ELSE name_key END
+        WHERE id = ? AND (username <> ? OR (password_hash IS NULL AND name_key <> ?))
+      `)
         .run(displayName, nameKey, existing.id, displayName, nameKey);
-      return this.db.prepare(`SELECT ${this.accountColumns} FROM users u WHERE u.id = ?`)
-        .get(this.ownerIdentity, existing.id) as unknown as SessionAccount;
+      return this.accountById(existing.id)!;
+    });
+  }
+
+  linkFeishu(id: number, nameKey: string, passwordHash: string, identity: string, displayName: string) {
+    return this.transaction(() => {
+      const result = this.db.prepare(`
+        UPDATE users SET feishu_id = ?, username = ?
+        WHERE id = ? AND name_key = ? AND password_hash = ? AND feishu_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM users WHERE feishu_id = ?)
+      `).run(identity, displayName, id, nameKey, passwordHash, identity);
+      return result.changes ? this.accountById(id) : undefined;
     });
   }
 
   createUser(username: string, nameKey: string, passwordHash: string | null, feishuId: string | null): SessionAccount {
-    const count = this.db.prepare("SELECT coalesce(max(id), 0) AS last FROM users").get() as { last: number };
-    const color = colors[count.last % colors.length];
-    const result = this.db.prepare("INSERT INTO users (username, name_key, color, password_hash, feishu_id) VALUES (?, ?, ?, ?, ?)")
-      .run(username, nameKey, color, passwordHash, feishuId);
-    return { id: Number(result.lastInsertRowid), username, color, role: feishuId === this.ownerIdentity ? "owner" : "player" };
+    const { id } = this.db.prepare(`
+      UPDATE user_sequence SET last_id = max(last_id, (SELECT coalesce(max(id), 0) FROM users)) + 1
+      WHERE id = 1 RETURNING last_id AS id
+    `).get() as { id: number };
+    const color = colors[(id - 1) % colors.length];
+    this.db.prepare("INSERT INTO users (id, username, name_key, color, password_hash, feishu_id) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(id, username, nameKey, color, passwordHash, feishuId);
+    return { id, username, color, role: feishuId === this.ownerIdentity ? "owner" : "player" };
   }
 
   addSession(tokenHash: string, id: number, expiresAt: number) {
@@ -156,13 +188,24 @@ export class Store {
   }
 
   detachTank(id: number, remove: boolean) {
-    if (remove) this.db.prepare("UPDATE tanks SET active = 0, removed = 1, code = '', tank_name = '', label = 'full' WHERE user_id = ?").run(id);
-    else this.db.prepare("UPDATE tanks SET active = 0 WHERE user_id = ?").run(id);
+    const statement = remove ? "UPDATE tanks SET active = 0, removed = 1, code = '', tank_name = '', label = 'full' WHERE user_id = ?"
+      : "UPDATE tanks SET active = 0 WHERE user_id = ?";
+    return this.db.prepare(statement).run(id).changes > 0;
+  }
+
+  deletePlayer(id: number) {
+    if (!this.db.prepare("SELECT 1 FROM users WHERE id = ? AND feishu_id IS NOT ?").get(id, this.ownerIdentity)) return false;
+    this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(id);
+    this.db.prepare("DELETE FROM round_results WHERE user_id = ?").run(id);
+    this.db.prepare("DELETE FROM tanks WHERE user_id = ?").run(id);
+    this.db.prepare("DELETE FROM users WHERE id = ?").run(id);
+    return true;
   }
 
   adminPlayers(search: string, after: number, amount: number) {
     const rows = this.db.prepare(`
-      SELECT ${this.accountColumns}, CASE WHEN u.feishu_id IS NULL THEN 'password' ELSE 'feishu' END AS login,
+      SELECT ${this.accountColumns}, CASE
+        WHEN u.feishu_id IS NULL THEN 'password' WHEN u.password_hash IS NULL THEN 'feishu' ELSE 'linked' END AS login,
         t.tank_name AS tankName, coalesce(t.active, 0) AS active
       FROM users u LEFT JOIN tanks t ON t.user_id = u.id AND t.removed = 0
       WHERE u.id > ? AND instr(lower(u.username), lower(?)) > 0 ORDER BY u.id LIMIT ?

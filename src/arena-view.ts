@@ -1,4 +1,4 @@
-import { frameTime, OBSERVER_INTERVAL_MS, SHOT_EVENT, type ArenaFrame, type ArenaMap, type Score, type TankFrame } from "../shared/protocol.js";
+import { frameTime, OBSERVER_INTERVAL_MS, PHYSICS, SHOT_EVENT, type ArenaFrame, type ArenaMap, type Score, type TankFrame } from "../shared/protocol.js";
 
 function mix(a: number, b: number, t: number) { return a + (b - a) * t; }
 
@@ -217,7 +217,10 @@ export class ArenaView {
     const color = entry?.color ?? colors.shot;
     ctx.save();
     ctx.translate(x, y);
-    if (hp) {
+    const barWidth = Math.max(25, 17 / scale);
+    const barHeight = Math.max(3.4, 2.4 / scale);
+    const barY = -23 - barHeight;
+    if (hp > 0) {
       if (id === this.personalId) {
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.5;
@@ -225,7 +228,12 @@ export class ArenaView {
         ctx.arc(0, 0, 20, 0, Math.PI * 2);
         ctx.stroke();
       }
-      this.drawArmor(angle, color, hp);
+      this.drawArmor(angle, color);
+      ctx.lineWidth = 1 / scale;
+      ctx.strokeStyle = colors.paper;
+      armorPiece(ctx, -barWidth / 2, barY, barWidth, barHeight, barHeight / 2, colors.border, true);
+      const remaining = barWidth * Math.min(hp / PHYSICS.hitPoints, 1);
+      armorPiece(ctx, -barWidth / 2, barY, remaining, barHeight, Math.min(remaining, barHeight) / 2, color);
     } else {
       ctx.strokeStyle = `${color}88`;
       ctx.lineWidth = 2;
@@ -244,13 +252,14 @@ export class ArenaView {
     const name = entry?.label === "hidden" ? "" : entry?.tankName ? `${username}（${entry.tankName}）` : username;
     const label = hp ? name : [name, `${(respawnMs / 1000).toFixed(1)}s`].filter(Boolean).join(" · ");
     if (label) {
-      ctx.strokeText(label, 0, -21);
-      ctx.fillText(label, 0, -21);
+      const labelY = hp > 0 ? barY - Math.max(3, 2 / scale) : -21;
+      ctx.strokeText(label, 0, labelY);
+      ctx.fillText(label, 0, labelY);
     }
     ctx.restore();
   }
 
-  private drawArmor(angle: number, color: string, hp: number) {
+  private drawArmor(angle: number, color: string) {
     const { ctx, colors } = this;
     ctx.save();
     // The sprite faces up in local coordinates. Angle zero in the arena faces right.
@@ -266,9 +275,6 @@ export class ArenaView {
     armorPiece(ctx, -12, -18, 24, 40, 4, colors.paper, true);
     armorPiece(ctx, -3, -30, 6, 20, 1.7, colors.paper, true);
     armorPiece(ctx, -8, -12, 16, 16, 3, color);
-    for (let point = 0; point < 2; point++) {
-      armorPiece(ctx, -7 + point * 8, 11, 6, 3, 1.3, point < hp ? color : colors.wallFace);
-    }
     ctx.restore();
   }
 }

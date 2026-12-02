@@ -37,6 +37,11 @@ export interface BotState {
 export interface Account { id: number; username: string; color: string }
 export type Role = "player" | "admin" | "owner";
 export interface SessionAccount extends Account { role: Role }
+export interface AuthSession {
+  account: SessionAccount | null;
+  feishuEnabled: boolean;
+  feishuLink: { username: string } | null;
+}
 export const TANK_LABELS = ["full", "username", "hidden"] as const;
 export type TankLabel = typeof TANK_LABELS[number];
 export interface TankProfile {
@@ -47,7 +52,7 @@ export interface TankProfile {
 }
 export interface TankDetails { tank: TankProfile | null; score: Score | null }
 export interface AdminPlayer extends SessionAccount {
-  login: "feishu" | "password";
+  login: "feishu" | "password" | "linked";
   tankName: string | null;
   active: boolean;
 }
@@ -82,4 +87,4 @@ export interface ArenaFrame {
 export function frameTime(frame: ArenaFrame) { return (frame.round - 1) * ROUND_MS + frame.elapsedMs; }
 
 export type ServerMessage = ArenaFrame | { type: "map"; map: ArenaMap }
-  | { type: "scores"; scores: Score[] };
+  | { type: "scores"; scores: Score[] } | { type: "player-deleted" };
