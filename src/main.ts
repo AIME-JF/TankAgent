@@ -1,0 +1,364 @@
+import "./styles.css";
+import {
+  DEFAULT_MAX_TANKS, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
+  type ArenaFrame, type ArenaMap, type Score, type ServerMessage, type SessionAccount, type TankDetails,
+} from "../shared/protocol.js";
+import { installAdminPanel } from "./admin.js";
+import { ArenaView } from "./arena-view.js";
+import { example, guide } from "./bot-guide.js";
+
+function byId<T extends HTMLElement = HTMLElement>(id: string) { return document.getElementById(id) as T; }
+const view = new ArenaView(byId<HTMLCanvasElement>("arena"));
+const auth = byId<HTMLDialogElement>("auth");
+const editor = byId<HTMLDialogElement>("editor");
+const rules = byId<HTMLDialogElement>("rules");
+const authButton = byId<HTMLButtonElement>("account-button");
+const logout = byId<HTMLButtonElement>("logout");
+const join = byId<HTMLButtonElement>("join");
+const username = byId<HTMLInputElement>("username");
+const password = byId<HTMLInputElement>("password");
+const code = byId<HTMLTextAreaElement>("code");
+const tankName = byId<HTMLInputElement>("tank-name");
+const tankLabel = byId<HTMLSelectElement>("tank-label");
+const saveCode = byId<HTMLButtonElement>("save-code");
+const withdraw = byId<HTMLButtonElement>("withdraw");
+const authSubmit = byId<HTMLButtonElement>("auth-submit");
+const ranking = byId<HTMLTableSectionElement>("ranking");
+
+let account: SessionAccount | null = null;
+let feishuEnabled = false;
+let mode: "login" | "register" = "login";
+let ownTank: TankDetails["tank"] = null;
+let ownScore: Score | null = null;
+let scores: Score[] = [];
+let joinAfterLogin = false;
+let guidePrompt = "";
+let openingEditor = false;
+
+code.maxLength = MAX_CODE_LENGTH;
+tankName.maxLength = MAX_TANK_NAME_LENGTH;
+byId("board-respawn").textContent = `${RESPAWN_MS / 1000} 秒复活`;
+byId("board-bounces").textContent = `炮弹最多反弹 ${PHYSICS.shotBounces} 次`;
+byId("rules-minutes").textContent = String(ROUND_MS / 60_000);
+byId("rules-respawn").textContent = String(RESPAWN_MS / 1000);
+
+function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
+
+async function request<T>(path: string, method = "GET", payload?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, { method, credentials: "same-origin",
+      ...(method === "GET" ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload ?? {}) }) });
+  } catch { throw new Error("暂时无法连接竞技场，请重试。"); }
+  const result = await response.json() as T & { error?: string };
+  if (!response.ok) throw new Error(result.error ?? "操作失败，请重试。");
+  return result;
+}
+
+function message(id: string, value: string) {
+  const output = byId(id);
+  output.textContent = value;
+  if (id !== "notice") output.hidden = !value;
+}
+
+function average(score: Score | null | undefined) {
+  return score?.rounds ? (score.finishedKills / score.rounds).toFixed(2) : "—";
+}
+
+function paintAccount() {
+  authButton.hidden = !!account;
+  logout.hidden = !account;
+  byId("admin-button").hidden = !account || account.role === "player";
+  if (!account || account.role === "player") byId<HTMLDialogElement>("admin").close();
+  view.setPersonal(account?.id);
+  const publicScore = scores.find(score => account?.id === score.id);
+  const score = publicScore ?? ownScore;
+  byId("personal-stats").hidden = !account;
+  byId("my-kills").textContent = String(score?.totalKills ?? 0);
+  byId("my-rounds").textContent = String(score?.rounds ?? 0);
+  byId("my-average").textContent = average(score);
+  const isActive = publicScore?.active ?? ownTank?.active;
+  byId("personal-description").textContent = account
+    ? `${account.username} · ${isActive ? "参赛中，退出登录也会继续参赛" : "尚未上场"}`
+    : "提交 JavaScript 策略，离线后也能继续参赛。";
+  join.textContent = ownTank ? "管理坦克" : "创建坦克";
+}
+
+function setScores(items: Score[]) {
+  scores = items;
+  view.setScores(items);
+  ranking.replaceChildren();
+  if (!items.length) {
+    const cell = ranking.insertRow().insertCell();
+    cell.colSpan = 5;
+    cell.className = "no-scores";
+    cell.textContent = "还没有参赛坦克";
+  }
+  for (const [index, item] of items.entries()) {
+    const row = ranking.insertRow();
+    row.dataset.userId = String(item.id);
+    row.classList.toggle("your-score", item.id === account?.id);
+    const identity = row.insertCell();
+    const name = document.createElement("span");
+    name.className = "score-name";
+    const place = document.createElement("span");
+    place.className = "score-place";
+    place.textContent = String(index + 1).padStart(2, "0");
+    const swatch = document.createElement("span");
+    swatch.className = "tank-color";
+    swatch.style.backgroundColor = item.color;
+    swatch.classList.toggle("offline", !item.active);
+    swatch.title = item.active ? "在场" : "已退场";
+    const usernameLabel = document.createElement("span");
+    usernameLabel.className = "score-username";
+    usernameLabel.textContent = item.username;
+    usernameLabel.title = item.username;
+    name.append(place, swatch, usernameLabel);
+    identity.append(name);
+    for (const amount of [item.totalKills, item.roundKills, item.rounds, average(item)]) {
+      row.insertCell().textContent = String(amount);
+    }
+  }
+  paintAccount();
+}
+
+function setMap(map: ArenaMap) {
+  byId("map-version").textContent = `地图 ${String(map.revision).padStart(2, "0")}`;
+  view.setMap(map);
+}
+
+function setFrame(frame: ArenaFrame) {
+  const seconds = Math.floor(frame.elapsedMs / 1000);
+  byId("clock").textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  byId("round").textContent = `第 ${frame.round} 场`;
+  const state = byId("match-state");
+  state.textContent = frame.running ? "计时中" : frame.elapsedMs ? "已暂停" : frame.entrants ? "等待对手" : "等待入场";
+  state.classList.toggle("running", frame.running);
+  const progress = byId<HTMLProgressElement>("progress");
+  progress.max = ROUND_MS;
+  progress.value = frame.elapsedMs;
+  byId("tank-count").textContent = `${frame.entrants} 辆在场`;
+  const waiting = byId("empty");
+  waiting.hidden = frame.running;
+  waiting.textContent = frame.entrants === 1 ? "还需 1 辆坦克入场" : "两辆坦克在场后开始计时";
+  view.setFrame(frame);
+}
+
+function connection(label: string, online: boolean) {
+  const status = byId("connection");
+  status.textContent = label;
+  status.classList.toggle("online", online);
+}
+
+function connect() {
+  const url = new URL("/live", window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const stream = new WebSocket(url);
+  stream.onopen = () => {
+    view.resetMotion();
+    connection("实时观战", true);
+  };
+  stream.onmessage = event => {
+    const state = JSON.parse(event.data as string) as ServerMessage;
+    if (state.type === "map") setMap(state.map);
+    if (state.type === "frame") setFrame(state);
+    if (state.type === "scores") setScores(state.scores);
+  };
+  stream.onclose = event => {
+    connection(event.code === 1013 ? "观战席已满" : "正在重连", false);
+    window.setTimeout(connect, event.code === 1013 ? 8_000 : 2_500);
+  };
+}
+
+function chooseMode(next: typeof mode) {
+  mode = next;
+  byId("auth-title").textContent = mode === "login" ? "登录 TankAgent" : "注册账号";
+  password.value = "";
+  password.autocomplete = mode === "register" ? "new-password" : "current-password";
+  byId("sign-in-tab").setAttribute("aria-pressed", String(mode === "login"));
+  byId("sign-up-tab").setAttribute("aria-pressed", String(mode === "register"));
+  authSubmit.textContent = mode === "login" ? "登录" : "注册并登录";
+  message("auth-error", "");
+}
+
+function openAuth() {
+  chooseMode("login");
+  const feishu = byId<HTMLAnchorElement>("feishu");
+  feishu.classList.toggle("unavailable", !feishuEnabled);
+  feishu.setAttribute("aria-disabled", String(!feishuEnabled));
+  byId("feishu-note").textContent = feishuEnabled ? "仅限本组织飞书账号，授权后使用飞书姓名。" : "飞书登录等待部署配置。";
+  if (!auth.open) auth.showModal();
+  username.focus();
+}
+
+async function loadTank() {
+  const user = account;
+  const result = user ? await request<TankDetails>("/api/tank") : null;
+  if (account !== user) return;
+  ownTank = result?.tank ?? null;
+  ownScore = result?.score ?? null;
+  paintAccount();
+  for (const row of ranking.rows) row.classList.toggle("your-score", row.dataset.userId === String(account?.id));
+}
+
+function prepareEditor() {
+  byId("editor-title").textContent = ownTank ? "管理我的坦克" : "创建我的坦克";
+  withdraw.hidden = !ownTank?.active;
+  saveCode.textContent = ownTank?.active ? "保存坦克" : "提交算法并入场";
+}
+
+async function openEditor() {
+  if (!account) { joinAfterLogin = true; openAuth(); return; }
+  if (editor.open || openingEditor) return;
+  openingEditor = true;
+  try {
+    await loadTank();
+    if (!account) return;
+    prepareEditor();
+    tankName.value = ownTank?.tankName ?? "";
+    tankLabel.value = ownTank?.label ?? "full";
+    code.value = ownTank?.code ?? example;
+    message("editor-error", "");
+    message("guide-status", "");
+    editor.showModal();
+  } catch (error) { message("notice", errorText(error)); }
+  finally { openingEditor = false; }
+}
+
+authButton.addEventListener("click", () => { joinAfterLogin = false; openAuth(); });
+join.addEventListener("click", openEditor);
+byId("sign-in-tab").addEventListener("click", () => chooseMode("login"));
+byId("sign-up-tab").addEventListener("click", () => chooseMode("register"));
+byId("feishu").addEventListener("click", event => { if (!feishuEnabled) event.preventDefault(); });
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-close]")) {
+  button.addEventListener("click", () => byId<HTMLDialogElement>(button.dataset.close!).close());
+}
+
+const rulesSeenKey = "tankagent.rules.seen";
+byId("rules-button").addEventListener("click", () => { if (!rules.open) rules.showModal(); });
+rules.addEventListener("close", () => {
+  try { localStorage.setItem(rulesSeenKey, "1"); } catch { /* A blocked store only affects repeat visits. */ }
+});
+
+function showRulesOnFirstVisit() {
+  if (new URLSearchParams(location.search).has("login") || document.querySelector("dialog[open]")) return;
+  try { if (localStorage.getItem(rulesSeenKey)) return; } catch { /* The current visit can still show the guide. */ }
+  rules.showModal();
+}
+
+byId<HTMLFormElement>("auth-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  message("auth-error", "");
+  authSubmit.disabled = true;
+  try {
+    const result = await request<{ account: SessionAccount }>(`/api/auth/${mode}`, "POST", { username: username.value, password: password.value });
+    account = result.account;
+    password.value = "";
+    auth.close();
+    await loadTank();
+    if (joinAfterLogin) void openEditor();
+    joinAfterLogin = false;
+  } catch (error) { message(auth.open ? "auth-error" : "notice", errorText(error)); }
+  finally { authSubmit.disabled = false; }
+});
+
+logout.addEventListener("click", async () => {
+  logout.disabled = true;
+  try {
+    await request("/api/auth/logout", "POST");
+    const tankContinues = ownTank?.active;
+    account = null;
+    await loadTank();
+    message("notice", tankContinues ? "已退出登录，你的坦克仍在赛场。" : "已退出登录，仍可继续观战。");
+  } catch (error) { message("notice", errorText(error)); }
+  finally { logout.disabled = false; }
+});
+
+byId("fill-example").addEventListener("click", () => { code.value = example; code.focus(); });
+
+function paintGuide(maxTanks: number) {
+  const sections = guide(maxTanks);
+  guidePrompt = sections.map(({ title, lines }) => `${title}\n${lines.join("\n")}`).join("\n\n");
+  const content = byId("guide-content");
+  content.replaceChildren();
+  for (const { title, lines } of sections) {
+    const section = document.createElement("section");
+    const heading = document.createElement("h3");
+    heading.textContent = title;
+    section.append(heading);
+    for (const line of lines) {
+      const paragraph = document.createElement(line === example ? "pre" : "p");
+      paragraph.textContent = line;
+      section.append(paragraph);
+    }
+    content.append(section);
+  }
+}
+
+byId("copy-guide").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(guidePrompt);
+    message("guide-status", "完整提示词已复制。");
+  } catch {
+    message("guide-status", "无法访问剪贴板，可选中下方内容手动复制。");
+  }
+});
+
+async function editTank(method: "PUT" | "DELETE") {
+  saveCode.disabled = true;
+  withdraw.disabled = true;
+  message("editor-error", "");
+  try {
+    const result = await request<TankDetails>("/api/tank", method,
+      method === "PUT" ? { code: code.value, tankName: tankName.value, label: tankLabel.value } : undefined);
+    ownTank = result.tank;
+    ownScore = result.score;
+    paintAccount();
+    editor.close();
+    message("notice", method === "PUT" ? "坦克已保存，正在参赛。" : "坦克已退场，历史战绩已保存。");
+  } catch (error) { message("editor-error", errorText(error)); }
+  finally { saveCode.disabled = false; withdraw.disabled = false; }
+}
+
+byId<HTMLFormElement>("editor-form").addEventListener("submit", event => { event.preventDefault(); void editTank("PUT"); });
+withdraw.addEventListener("click", () => { void editTank("DELETE"); });
+
+const fullscreen = byId<HTMLButtonElement>("fullscreen");
+fullscreen.hidden = !document.fullscreenEnabled;
+fullscreen.addEventListener("click", async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await byId("board").requestFullscreen();
+  } catch { message("notice", "当前浏览器无法进入全屏。"); }
+});
+document.addEventListener("fullscreenchange", () => { fullscreen.textContent = document.fullscreenElement ? "退出全屏" : "全屏"; });
+
+installAdminPanel({ byId, request, message, errorText, currentAccount: () => account, updateTank: loadTank });
+
+async function initialize() {
+  paintGuide(DEFAULT_MAX_TANKS);
+  showRulesOnFirstVisit();
+  // Use the same feed for anonymous spectators and signed-in participants.
+  try {
+    const initial = await request<{ map: ArenaMap; frame: ArenaFrame; scores: Score[]; maxTanks: number }>("/api/arena");
+    setMap(initial.map); setFrame(initial.frame); setScores(initial.scores);
+    if (Number.isInteger(initial.maxTanks) && initial.maxTanks !== DEFAULT_MAX_TANKS) paintGuide(initial.maxTanks);
+  } catch { connection("正在连接", false); }
+  connect();
+  try {
+    const state = await request<{ account: SessionAccount | null; feishuEnabled: boolean }>("/api/auth/session");
+    account = state.account;
+    feishuEnabled = state.feishuEnabled;
+    await loadTank();
+    const query = new URLSearchParams(location.search).get("login");
+    if (query) {
+      openAuth();
+      const error = query === "tenant" ? "请使用指定组织的飞书账号。"
+        : query === "profile" ? "未能从飞书获取你的姓名，请检查飞书资料或联系管理员。" : "飞书登录未完成，请重试。";
+      message("auth-error", error);
+      history.replaceState(null, "", "/");
+    }
+  } catch (error) { message("notice", errorText(error)); }
+}
+
+void initialize();

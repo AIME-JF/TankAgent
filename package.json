@@ -1,0 +1,24 @@
+{
+  "name": "tank-arena",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.server.json && vite build --outDir dist/web",
+    "start": "node --env-file-if-exists=.env dist/server/index.js"
+  },
+  "dependencies": {
+    "express": "^5.2.1",
+    "quickjs-emscripten": "^0.31.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.18.0",
+    "@types/ws": "^8.18.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0"
+  }
+}

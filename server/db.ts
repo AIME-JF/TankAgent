@@ -1,0 +1,224 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { AdminPlayer, RoundResult, Score, SessionAccount, TankProfile } from "../shared/protocol.js";
+import type { PersistedArena } from "./arena.js";
+
+export interface User extends SessionAccount { passwordHash: string | null }
+export interface Program { id: number; code: string }
+
+const colors = ["#b53733", "#237b52", "#295ca6", "#9b5b15", "#754697", "#007d80", "#ae3961", "#555777"];
+const scoreColumns = `
+  u.id, u.username, u.color, t.active, CASE WHEN t.label = 'full' AND t.tank_name <> '' THEN t.tank_name END AS tankName,
+  t.label, t.total_kills AS totalKills, t.round_kills AS roundKills, t.finished_kills AS finishedKills, t.rounds
+`;
+type ScoreRow = Omit<Score, "active"> & { active: number };
+function toScore(row: ScoreRow): Score { return { ...row, active: !!row.active }; }
+
+export class Store {
+  private readonly db: DatabaseSync;
+
+  constructor(directory: string, private readonly ownerIdentity = "") {
+    mkdirSync(directory, { recursive: true });
+    this.db = new DatabaseSync(join(directory, "arena.sqlite"));
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY, username TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
+        color TEXT NOT NULL, password_hash TEXT, feishu_id TEXT UNIQUE, is_admin INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires_at);
+      CREATE TABLE IF NOT EXISTS tanks (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id), code TEXT NOT NULL, active INTEGER NOT NULL,
+        total_kills INTEGER NOT NULL DEFAULT 0, round_kills INTEGER NOT NULL DEFAULT 0,
+        finished_kills INTEGER NOT NULL DEFAULT 0, rounds INTEGER NOT NULL DEFAULT 0,
+        joined_round INTEGER NOT NULL DEFAULT 0,
+        tank_name TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT 'full',
+        removed INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS arena_state (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS round_results (
+        round INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id), kills INTEGER NOT NULL,
+        PRIMARY KEY (round, user_id)
+      );
+    `);
+    this.transaction(() => {
+      const users = new Set(this.db.prepare("PRAGMA table_info(users)").all().map(row => row.name));
+      if (!users.has("is_admin")) this.db.exec("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0");
+      const tanks = new Set(this.db.prepare("PRAGMA table_info(tanks)").all().map(row => row.name));
+      if (!tanks.has("tank_name")) this.db.exec("ALTER TABLE tanks ADD COLUMN tank_name TEXT NOT NULL DEFAULT ''");
+      if (!tanks.has("label")) this.db.exec("ALTER TABLE tanks ADD COLUMN label TEXT NOT NULL DEFAULT 'full'");
+      if (!tanks.has("removed")) this.db.exec("ALTER TABLE tanks ADD COLUMN removed INTEGER NOT NULL DEFAULT 0");
+    });
+  }
+
+  private get accountColumns() {
+    return `u.id, u.username, u.color,
+      CASE WHEN u.feishu_id = ? THEN 'owner' WHEN u.is_admin = 1 THEN 'admin' ELSE 'player' END AS role`;
+  }
+
+  userByName(nameKey: string) {
+    return this.db.prepare(`
+      SELECT ${this.accountColumns}, u.password_hash AS passwordHash FROM users u WHERE u.name_key = ?
+    `).get(this.ownerIdentity, nameKey) as User | undefined;
+  }
+
+  signInFeishu(identity: string, displayName: string): SessionAccount {
+    return this.transaction(() => {
+      const nameKey = `feishu:${identity}`;
+      const existing = this.db.prepare("SELECT id FROM users WHERE feishu_id = ?").get(identity) as { id: number } | undefined;
+      if (!existing) return this.createUser(displayName, nameKey, null, identity);
+      this.db.prepare("UPDATE users SET username = ?, name_key = ? WHERE id = ? AND (username <> ? OR name_key <> ?)")
+        .run(displayName, nameKey, existing.id, displayName, nameKey);
+      return this.db.prepare(`SELECT ${this.accountColumns} FROM users u WHERE u.id = ?`)
+        .get(this.ownerIdentity, existing.id) as unknown as SessionAccount;
+    });
+  }
+
+  createUser(username: string, nameKey: string, passwordHash: string | null, feishuId: string | null): SessionAccount {
+    const count = this.db.prepare("SELECT coalesce(max(id), 0) AS last FROM users").get() as { last: number };
+    const color = colors[count.last % colors.length];
+    const result = this.db.prepare("INSERT INTO users (username, name_key, color, password_hash, feishu_id) VALUES (?, ?, ?, ?, ?)")
+      .run(username, nameKey, color, passwordHash, feishuId);
+    return { id: Number(result.lastInsertRowid), username, color, role: feishuId === this.ownerIdentity ? "owner" : "player" };
+  }
+
+  addSession(tokenHash: string, id: number, expiresAt: number) {
+    this.db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
+    this.db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)").run(tokenHash, id, expiresAt);
+  }
+
+  removeSession(tokenHash: string) {
+    this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+  }
+
+  sessionUser(tokenHash: string) {
+    return this.db.prepare(`
+      SELECT ${this.accountColumns} FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ?
+    `).get(this.ownerIdentity, tokenHash, Date.now()) as SessionAccount | undefined;
+  }
+
+  listPrograms() {
+    return this.db.prepare("SELECT user_id AS id, code FROM tanks WHERE active = 1").all() as unknown as Program[];
+  }
+
+  tankProfile(id: number): TankProfile | null {
+    const row = this.db.prepare("SELECT code, active, tank_name AS tankName, label FROM tanks WHERE user_id = ? AND removed = 0")
+      .get(id) as (Omit<TankProfile, "active"> & { active: number }) | undefined;
+    return row ? { ...row, active: !!row.active } : null;
+  }
+
+  leaderboard() {
+    const rows = this.db.prepare(`
+      WITH leaders AS (
+        SELECT user_id FROM tanks WHERE removed = 0 OR rounds > 0 OR round_kills > 0
+        ORDER BY total_kills DESC, round_kills DESC, active DESC, user_id LIMIT 100
+      )
+      SELECT ${scoreColumns}
+      FROM tanks t JOIN users u ON u.id = t.user_id
+      WHERE t.active = 1 OR t.user_id IN (SELECT user_id FROM leaders)
+      ORDER BY t.total_kills DESC, t.round_kills DESC, t.active DESC, u.id
+    `).all() as unknown as ScoreRow[];
+    return rows.map(toScore);
+  }
+
+  personalScore(id: number) {
+    const row = this.db.prepare(`
+      SELECT ${scoreColumns}
+      FROM tanks t JOIN users u ON u.id = t.user_id WHERE t.user_id = ?
+    `).get(id) as ScoreRow | undefined;
+    return row ? toScore(row) : null;
+  }
+
+  arenaState() {
+    const row = this.db.prepare("SELECT snapshot FROM arena_state WHERE id = 1").get() as { snapshot: string } | undefined;
+    return row ? JSON.parse(row.snapshot) as PersistedArena : undefined;
+  }
+
+  saveArena(snapshot: PersistedArena) {
+    this.db.prepare("INSERT INTO arena_state (id, snapshot) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot")
+      .run(JSON.stringify(snapshot));
+  }
+
+  saveTank(id: number, tank: Omit<TankProfile, "active">) {
+    this.db.prepare(`
+      INSERT INTO tanks (user_id, code, active, tank_name, label) VALUES (?, ?, 1, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET code = excluded.code, active = 1, removed = 0,
+        tank_name = excluded.tank_name, label = excluded.label
+    `).run(id, tank.code, tank.tankName, tank.label);
+  }
+
+  detachTank(id: number, remove: boolean) {
+    if (remove) this.db.prepare("UPDATE tanks SET active = 0, removed = 1, code = '', tank_name = '', label = 'full' WHERE user_id = ?").run(id);
+    else this.db.prepare("UPDATE tanks SET active = 0 WHERE user_id = ?").run(id);
+  }
+
+  adminPlayers(search: string, after: number, amount: number) {
+    const rows = this.db.prepare(`
+      SELECT ${this.accountColumns}, CASE WHEN u.feishu_id IS NULL THEN 'password' ELSE 'feishu' END AS login,
+        t.tank_name AS tankName, coalesce(t.active, 0) AS active
+      FROM users u LEFT JOIN tanks t ON t.user_id = u.id AND t.removed = 0
+      WHERE u.id > ? AND instr(lower(u.username), lower(?)) > 0 ORDER BY u.id LIMIT ?
+    `).all(this.ownerIdentity, after, search, amount) as unknown as (Omit<AdminPlayer, "active"> & { active: number })[];
+    return rows.map(row => ({ ...row, active: !!row.active }));
+  }
+
+  setAdmin(id: number, admin: boolean) {
+    return this.db.prepare("UPDATE users SET is_admin = ? WHERE id = ? AND feishu_id IS NOT ?")
+      .run(admin ? 1 : 0, id, this.ownerIdentity).changes > 0;
+  }
+
+  roundHistory(before: number, amount: number) {
+    return this.db.prepare(`
+      SELECT round, count(*) AS participants, sum(kills) AS kills
+      FROM round_results WHERE round < ? GROUP BY round ORDER BY round DESC LIMIT ?
+    `).all(before, amount) as unknown as RoundResult[];
+  }
+
+  clearRound(round: number) {
+    return this.transaction(() => {
+      this.db.prepare(`
+        UPDATE tanks AS t SET
+          total_kills = total_kills - r.kills, finished_kills = finished_kills - r.kills, rounds = rounds - 1
+        FROM round_results r WHERE r.round = ? AND r.user_id = t.user_id
+      `).run(round);
+      return this.db.prepare("DELETE FROM round_results WHERE round = ?").run(round).changes > 0;
+    });
+  }
+
+  settle(round: number, joined: number[], credited: number[], closed: boolean) {
+    const mark = this.db.prepare("UPDATE tanks SET joined_round = ? WHERE user_id = ? AND joined_round <> ?");
+    const award = this.db.prepare("UPDATE tanks SET total_kills = total_kills + 1, round_kills = round_kills + 1 WHERE user_id = ?");
+    for (const id of joined) mark.run(round, id, round);
+    for (const id of credited) award.run(id);
+    if (closed) {
+      this.db.prepare("INSERT INTO round_results (round, user_id, kills) SELECT ?, user_id, round_kills FROM tanks WHERE joined_round = ?")
+        .run(round, round);
+      this.db.prepare(`
+        UPDATE tanks SET rounds = rounds + 1, finished_kills = finished_kills + round_kills, round_kills = 0
+        WHERE joined_round = ?
+      `).run(round);
+    }
+  }
+
+  transaction<T>(operation: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  close() { this.db.close(); }
+}

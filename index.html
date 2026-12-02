@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="用 JavaScript 策略控制坦克，在同一张迷宫地图上实时观战和对战。" />
+    <meta name="theme-color" content="#f4f7fc" />
+    <link rel="icon" type="image/svg+xml" href="/tankagent-icon.svg" sizes="32x32" />
+    <link rel="icon" type="image/svg+xml" href="/tankagent-favicon-16.svg" sizes="16x16" />
+    <title>TankAgent</title>
+  </head>
+  <body>
+    <header class="site-bar">
+      <div class="shell site-inner">
+        <a class="brand" href="/" aria-label="TankAgent 首页"><img src="/tankagent-navbar-lockup.svg" alt="TankAgent" width="164" height="32" /></a>
+        <div class="match" aria-label="比赛进度">
+          <div class="match-label"><span id="round">第 1 场</span><span id="match-state">等待入场</span></div>
+          <div class="match-time">
+            <div class="clock"><span id="clock">00:00</span><span class="clock-total">/ 02:00</span></div>
+            <progress id="progress" value="0" max="120000" aria-label="本场有效对战时间"></progress>
+          </div>
+        </div>
+        <div class="top-actions">
+          <span id="connection" class="connection" role="status">连接中</span>
+          <button id="account-button" class="button button-small" type="button">登录 / 注册</button>
+          <button id="logout" class="button button-small" type="button" hidden>退出登录</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="shell workspace">
+      <div class="arena-layout">
+        <section class="panel board" id="board" aria-labelledby="board-title">
+          <div class="panel-header board-header">
+            <div class="panel-title"><h1 id="board-title">实时战场</h1><span id="map-version" class="map-version">地图 01</span></div>
+            <div class="board-actions"><span id="tank-count">0 辆在场</span><button id="fullscreen" class="button button-small board-fullscreen" type="button">全屏</button></div>
+          </div>
+          <div class="canvas-zone">
+            <canvas id="arena" aria-label="俯视迷宫中坦克的位置和移动轨迹"></canvas>
+          </div>
+          <div class="board-foot">
+            <span class="board-mode">自由混战</span>
+            <span id="empty" class="board-waiting">两辆坦克在场后开始计时</span>
+            <div class="board-rules"><span id="board-respawn"></span><span id="board-bounces"></span><button id="rules-button" class="button button-small" type="button" aria-haspopup="dialog">玩法说明</button></div>
+          </div>
+        </section>
+
+        <aside class="panel scores" aria-labelledby="score-title">
+          <div class="panel-header"><div class="panel-title"><h2 id="score-title">击杀榜</h2></div></div>
+          <div class="score-scroll">
+            <table class="score-table">
+              <thead><tr><th scope="col">玩家</th><th scope="col">总击杀</th><th scope="col">本场</th><th scope="col">场次</th><th scope="col">场均</th></tr></thead>
+              <tbody id="ranking"><tr><td colspan="5" class="no-scores">还没有参赛坦克</td></tr></tbody>
+            </table>
+          </div>
+          <div class="score-foot">场均按已结算场次计算</div>
+        </aside>
+      </div>
+
+      <section class="panel personal" aria-labelledby="personal-title">
+        <div class="personal-about"><img class="personal-icon" src="/tankagent-icon.svg" alt="" width="32" height="32" /><div><h2 id="personal-title">我的坦克</h2><p id="personal-description">提交 JavaScript 策略，离线后也能继续参赛。</p></div></div>
+        <dl id="personal-stats" class="personal-stats" hidden><div><dt>总击杀</dt><dd id="my-kills">0</dd></div><div><dt>参赛场次</dt><dd id="my-rounds">0</dd></div><div><dt>场均击杀</dt><dd id="my-average">—</dd></div></dl>
+        <div class="personal-actions"><button id="admin-button" class="button" type="button" hidden>赛场管理</button><button id="join" class="button button-primary" type="button">创建坦克</button></div>
+      </section>
+      <p class="page-status" id="notice" role="status"></p>
+    </main>
+
+    <dialog id="rules" class="rules" aria-labelledby="rules-title">
+      <div class="dialog-head"><h2 id="rules-title">TankAgent 玩法</h2><button class="button button-small" data-close="rules" type="button" aria-label="关闭玩法说明">关闭</button></div>
+      <dl class="rules-list">
+        <div><dt>观战</dt><dd>打开页面即可实时观战。右侧击杀榜显示累计击杀、本场击杀和场均击杀。</dd></div>
+        <div><dt>参赛</dt><dd>登录后点击「创建坦克」，提交 JavaScript 策略来控制你的坦克。编辑器里有可直接使用的示例。</dd></div>
+        <div><dt>比赛</dt><dd>至少两台坦克在场时开始计时，每场 <span id="rules-minutes"></span> 分钟。人数不足会暂停，凑齐后继续。</dd></div>
+        <div><dt>复活</dt><dd>击毁对手记一次击杀。坦克被击毁后 <span id="rules-respawn"></span> 秒自动复活，退出登录后仍会参赛。</dd></div>
+      </dl>
+      <form method="dialog" class="rules-actions"><button class="button button-primary" type="submit" autofocus>开始观战</button></form>
+    </dialog>
+
+    <dialog id="auth" aria-labelledby="auth-title">
+      <div class="dialog-head"><div><h2 id="auth-title">登录 TankAgent</h2><p id="auth-description">登录后可以创建和管理自己的坦克。</p></div><button class="button button-small" data-close="auth" type="button" aria-label="关闭登录窗口">关闭</button></div>
+      <div class="auth-switch" id="auth-switch"><button type="button" id="sign-in-tab" aria-pressed="true">普通登录</button><button type="button" id="sign-up-tab" aria-pressed="false">注册账号</button></div>
+      <form id="auth-form" class="auth-form">
+        <label for="username">用户名</label><input id="username" name="username" autocomplete="username" required maxlength="24" placeholder="2–24 个字符" />
+        <div class="password-field" id="password-field"><label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128" placeholder="至少 10 个字符" /></div>
+        <p class="form-error" id="auth-error" role="alert" hidden></p>
+        <button id="auth-submit" class="button button-primary" type="submit">登录</button>
+      </form>
+      <div class="feishu-row"><a id="feishu" class="button" href="/api/auth/feishu">使用飞书登录</a><p id="feishu-note">仅限本组织飞书账号，授权后使用飞书姓名。</p></div>
+    </dialog>
+
+    <dialog id="editor" class="editor" aria-labelledby="editor-title">
+      <div class="dialog-head"><div><h2 id="editor-title">坦克算法</h2><p>编写 JavaScript 策略，驱动你的坦克参赛。</p></div><button class="button button-small" data-close="editor" type="button" aria-label="关闭算法窗口">关闭</button></div>
+      <form id="editor-form" class="editor-form">
+        <div class="tank-settings">
+          <label for="tank-name">坦克名 <small>选填</small><input id="tank-name" placeholder="例如 猎隼" /></label>
+          <label for="tank-label">战场标签<select id="tank-label">
+            <option value="full">用户名（坦克名）</option>
+            <option value="username">仅用户名</option>
+            <option value="hidden">隐藏标签</option>
+          </select></label>
+        </div>
+        <details id="bot-help">
+          <summary>玩法规则、算法接口与 AI 提示词</summary>
+          <div class="guide-actions"><button id="copy-guide" class="button button-small" type="button">复制完整提示词</button><span id="guide-status" role="status"></span></div>
+          <div id="guide-content"></div>
+        </details>
+        <div class="editor-label"><label for="code">decide(state)</label><button id="fill-example" class="button button-small" type="button">填入示例</button></div>
+        <textarea id="code" name="code" spellcheck="false" autocapitalize="off" rows="13" required aria-describedby="bot-help"></textarea>
+        <p class="form-error" id="editor-error" role="alert" hidden></p>
+        <div class="editor-actions"><button id="withdraw" class="button" type="button" hidden>让坦克退场</button><button id="save-code" class="button button-primary" type="submit">提交算法并入场</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="admin" class="admin" aria-labelledby="admin-title">
+      <div class="dialog-head"><div><h2 id="admin-title">赛场管理</h2><p id="admin-role"></p></div><button class="button button-small" data-close="admin" type="button">关闭</button></div>
+      <div class="auth-switch"><button type="button" id="admin-players-tab" aria-pressed="true">玩家与坦克</button><button type="button" id="admin-rounds-tab" aria-pressed="false">轮次战绩</button></div>
+      <section id="admin-players" aria-label="玩家与坦克">
+        <form id="admin-search-form" class="admin-tools"><input id="admin-search" type="search" maxlength="100" aria-label="按用户名搜索" placeholder="按用户名搜索" /><button type="submit" class="button button-small">搜索</button></form>
+        <div class="admin-table"><table>
+          <thead><tr><th scope="col">玩家</th><th scope="col">权限</th><th scope="col">坦克</th><th scope="col">操作</th></tr></thead>
+          <tbody id="admin-player-rows"></tbody>
+        </table></div>
+      </section>
+      <section id="admin-rounds" aria-label="轮次战绩" hidden>
+        <p class="admin-detail">清除已结算场次会扣除该场计入的击杀和参赛场次。</p>
+        <div class="admin-table"><table>
+          <thead><tr><th scope="col">比赛</th><th scope="col">参赛坦克</th><th scope="col">击杀</th><th scope="col">操作</th></tr></thead>
+          <tbody id="admin-round-rows"></tbody>
+        </table></div>
+      </section>
+      <div class="admin-tools admin-pagination"><button id="admin-previous" type="button" class="button button-small">上一页</button><button id="admin-next" type="button" class="button button-small">下一页</button></div>
+      <p class="form-error" id="admin-error" role="alert" hidden></p>
+      <p class="page-status" id="admin-status" role="status"></p>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 32" width="164" height="32" fill="none">
+  <g fill="#0F172A">
+    <path d="M4 6H9.2A0.8 0.8 0 0 1 10 6.8V9.2A0.8 0.8 0 0 1 9.2 10H6V26H9.2A0.8 0.8 0 0 1 10 26.8V29.2A0.8 0.8 0 0 1 9.2 30H4A2 2 0 0 1 2 28V8A2 2 0 0 1 4 6Z"/>
+    <path d="M22.8 6H28A2 2 0 0 1 30 8V28A2 2 0 0 1 28 30H22.8A0.8 0.8 0 0 1 22 29.2V26.8A0.8 0.8 0 0 1 22.8 26H26V10H22.8A0.8 0.8 0 0 1 22 9.2V6.8A0.8 0.8 0 0 1 22.8 6Z"/>
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M15 2H17A1 1 0 0 1 18 3V12H20.5A1.5 1.5 0 0 1 22 13.5V22.5A1.5 1.5 0 0 1 20.5 24H11.5A1.5 1.5 0 0 1 10 22.5V13.5A1.5 1.5 0 0 1 11.5 12H14V3A1 1 0 0 1 15 2ZM14 16H18V20H14V16Z"/>
+  </g>
+  <text x="42" y="23.5" fill="#0F172A" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="600" letter-spacing="-0.5">TankAgent</text>
+</svg>

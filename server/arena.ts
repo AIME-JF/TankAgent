@@ -1,0 +1,286 @@
+import {
+  IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
+  type Action, type ArenaFrame, type ArenaMap, type BotWorld, type Point, type ShotEvent, type ShotEventKind,
+} from "../shared/protocol.js";
+import { circleContact, CONTACT_EPSILON, expandMap, includeContact, initialMap, mapContact, obstructed } from "./map.js";
+
+export const STEP_MS = PHYSICS.stepMs;
+const { moveSpeed, turnSpeed, shotSpeed, shotRadius, reloadMs, shotAgeMs, shotBounces, hitPoints, tankRadius } = PHYSICS;
+const TAU = 2 * Math.PI;
+const CONTACT_CLEARANCE = 1e-5;
+const SHOT_EVENT_WINDOW_MS = OBSERVER_INTERVAL_MS * 3;
+
+interface Tank extends Point {
+  id: number;
+  angle: number;
+  hp: number;
+  respawnMs: number;
+  reloadMs: number;
+}
+
+interface Shot extends Point {
+  id: number;
+  ownerId: number;
+  vx: number;
+  vy: number;
+  ageMs: number;
+  bounces: number;
+}
+
+export interface PersistedArena {
+  map: ArenaMap;
+  elapsedMs: number;
+  tanks: Tank[];
+  shots: Shot[];
+  nextShotId: number;
+}
+
+function distanceSquared(a: Point, b: Point) {
+  return (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+}
+
+function angleWrap(angle: number) {
+  return (angle + TAU) % TAU;
+}
+
+function redirect(vector: Point, normals: Point[], factor: number) {
+  for (const normal of normals) {
+    const toward = vector.x * normal.x + vector.y * normal.y;
+    if (toward >= 0) continue;
+    vector.x -= factor * toward * normal.x;
+    vector.y -= factor * toward * normal.y;
+  }
+}
+
+function roundPosition(value: number) { return Math.round(value * 100) / 100; }
+
+export class Arena {
+  private readonly tanks = new Map<number, Tank>();
+  private readonly moves = new Map<number, Action>();
+  private shots: Shot[];
+  private shotEvents: ShotEvent[] = [];
+  private nextShotId: number;
+  private elapsedMs: number;
+  map: ArenaMap;
+
+  constructor(saved?: PersistedArena) {
+    this.map = saved?.map ?? initialMap();
+    this.elapsedMs = saved?.elapsedMs ?? 0;
+    this.nextShotId = saved?.nextShotId ?? 1;
+    this.shots = saved?.shots ?? [];
+    for (const tank of saved?.tanks ?? []) this.tanks.set(tank.id, tank);
+  }
+
+  get round() { return 1 + Math.floor(this.elapsedMs / ROUND_MS); }
+  get entrants() { return this.tanks.size; }
+  get running() { return this.entrants >= 2; }
+  has(id: number) { return this.tanks.has(id); }
+
+  join(id: number) {
+    if (this.has(id)) return;
+    const tank: Tank = { id, x: 0, y: 0, angle: 0, hp: 0, respawnMs: 0, reloadMs: 0 };
+    this.place(tank);
+    this.tanks.set(id, tank);
+  }
+
+  leave(id: number) {
+    this.tanks.delete(id);
+    this.moves.delete(id);
+    if (this.running) {
+      this.shots = this.shots.filter(shot => shot.ownerId !== id || this.endShot(shot, this.elapsedMs));
+    } else {
+      this.moves.clear();
+      this.shots = [];
+      this.shotEvents = [];
+    }
+  }
+
+  resetAction(id: number) { this.moves.delete(id); }
+
+  setActions(actions: Map<number, Action>) {
+    this.moves.clear();
+    if (!this.running) return;
+    for (const [id, action] of actions) {
+      if (this.tanks.get(id)?.hp) this.moves.set(id, action);
+    }
+  }
+
+  save(): PersistedArena {
+    return { map: this.map, elapsedMs: this.elapsedMs, tanks: [...this.tanks.values()], shots: this.shots, nextShotId: this.nextShotId };
+  }
+
+  frame(sinceMs?: number): ArenaFrame {
+    const shotEvents = sinceMs === undefined ? [] : this.shotEvents.filter(event => event[1] >= sinceMs);
+    return {
+      type: "frame", round: this.round, elapsedMs: this.elapsedMs % ROUND_MS, entrants: this.entrants, running: this.running,
+      tanks: Array.from(this.tanks.values(), t => [t.id, Math.round(t.x), Math.round(t.y), Math.round(t.angle * 1000) / 1000, t.hp, t.respawnMs]),
+      shots: this.shots.map(s => [s.id, Math.round(s.x), Math.round(s.y)]),
+      ...(shotEvents.length ? { shotEvents } : {}),
+    };
+  }
+
+  botWorld(): BotWorld {
+    return {
+      map: this.map,
+      tanks: [...this.tanks.values()].filter(tank => tank.hp > 0).map(({ id, x, y, angle, hp }) => ({ id, x, y, angle, hp })),
+      shots: this.shots.map(s => ({ x: s.x, y: s.y, angle: Math.atan2(s.vy, s.vx), ownerId: s.ownerId })),
+    };
+  }
+
+  step() {
+    const playingRound = this.round;
+    const victims: number[] = [];
+    const credited: number[] = [];
+    const participants = this.running ? [...this.tanks.keys()] : [];
+    for (const tank of this.tanks.values()) {
+      if (tank.hp) continue;
+      tank.respawnMs = Math.max(0, tank.respawnMs - STEP_MS);
+      if (tank.respawnMs === 0) this.place(tank);
+    }
+    if (this.running) {
+      const live = [...this.tanks.values()].filter(tank => tank.hp > 0);
+      const first = live.length ? (this.elapsedMs / STEP_MS) % live.length : 0;
+      for (let index = 0; index < live.length; index++) this.move(live[(first + index) % live.length], live);
+      this.shots = this.shots.filter(shot => this.advanceShot(shot, live, victims, credited));
+      this.elapsedMs += STEP_MS;
+      const cutoff = this.elapsedMs - SHOT_EVENT_WINDOW_MS;
+      if (this.shotEvents[0]?.[1] < cutoff) this.shotEvents = this.shotEvents.filter(event => event[1] >= cutoff);
+    }
+    const closed = this.round !== playingRound;
+    const mapChanged = closed && this.growIfNeeded();
+    return { playingRound, participants, closed, mapChanged, victims, credited };
+  }
+
+  private growIfNeeded() {
+    const desired = Math.max(1, Math.ceil(this.entrants / MAP_RULES.tanksPerStage));
+    if (desired <= this.map.revision) return false;
+    this.map = expandMap(this.map, [...this.tanks.values(), ...this.shots]);
+    return true;
+  }
+
+  private place(tank: Tank) {
+    const live = [...this.tanks.values()].filter(other => other.id !== tank.id && other.hp > 0);
+    const offset = tank.id % 17;
+    let best: Point | undefined;
+    let bestScore = -Infinity;
+    for (let y = 30 + offset; y < this.map.height - 30; y += 36) {
+      for (let x = 30 + offset; x < this.map.width - 30; x += 36) {
+        if (obstructed(this.map, x, y, tankRadius + 4)) continue;
+        const point = { x, y };
+        let clearance = 240 ** 2;
+        for (const other of live) clearance = Math.min(clearance, distanceSquared(point, other));
+        if (clearance < (tankRadius * 2 + 4) ** 2) continue;
+        for (const shot of this.shots) clearance = Math.min(clearance, distanceSquared(point, shot) * 3);
+        const variation = (Math.sin(x * 7.15 + y * 6.87 + tank.id + this.elapsedMs) + 1) * 250;
+        if (clearance + variation <= bestScore) continue;
+        best = point;
+        bestScore = clearance + variation;
+      }
+    }
+    if (!best) return;
+    tank.x = best.x;
+    tank.y = best.y;
+    tank.angle = angleWrap(Math.atan2(this.map.height / 2 - best.y, this.map.width / 2 - best.x));
+    tank.hp = hitPoints;
+    tank.respawnMs = 0;
+    tank.reloadMs = PHYSICS.spawnReloadMs;
+    this.moves.delete(tank.id);
+  }
+
+  private move(tank: Tank, others: Tank[]) {
+    const action = this.moves.get(tank.id) ?? IDLE;
+    tank.angle = angleWrap(tank.angle + action.turn * turnSpeed * STEP_MS / 1000);
+    tank.reloadMs = Math.max(0, tank.reloadMs - STEP_MS);
+    const distance = action.move * moveSpeed * STEP_MS / 1000;
+    const dx = Math.cos(tank.angle);
+    const dy = Math.sin(tank.angle);
+    if (distance) this.moveBody(tank, others, { x: dx * distance, y: dy * distance });
+    if (!action.fire || tank.reloadMs > 0) return;
+    tank.reloadMs = reloadMs;
+    const muzzle = { x: dx * PHYSICS.muzzleOffset, y: dy * PHYSICS.muzzleOffset };
+    if (!mapContact(this.map, tank, muzzle, shotRadius)) {
+      const shot: Shot = {
+        id: this.nextShotId++, ownerId: tank.id, x: tank.x + muzzle.x, y: tank.y + muzzle.y,
+        vx: dx * shotSpeed, vy: dy * shotSpeed, ageMs: 0, bounces: 0,
+      };
+      this.shots.push(shot);
+      this.recordShot(shot, this.elapsedMs, SHOT_EVENT.launch);
+    }
+  }
+
+  private moveBody(tank: Tank, others: Tank[], delta: Point) {
+    for (let pass = 0; pass < 3; pass++) {
+      const length = Math.hypot(delta.x, delta.y);
+      if (length <= CONTACT_CLEARANCE) return;
+      let impact = mapContact(this.map, tank, delta, tankRadius);
+      for (const other of others) {
+        if (other === tank) continue;
+        const hit = circleContact(tank, delta, other, tankRadius * 2);
+        if (hit) impact = includeContact(impact, hit.at, hit.normal);
+      }
+      const travel = impact ? Math.max(0, impact.at - CONTACT_CLEARANCE / length) : 1;
+      tank.x += delta.x * travel;
+      tank.y += delta.y * travel;
+      if (!impact) return;
+      delta.x *= 1 - impact.at;
+      delta.y *= 1 - impact.at;
+      redirect(delta, impact.normals, 1);
+    }
+  }
+
+  private recordShot(shot: Shot, timeMs: number, kind: ShotEventKind) {
+    this.shotEvents.push([shot.id, roundPosition(timeMs), roundPosition(shot.x), roundPosition(shot.y), kind]);
+  }
+
+  private endShot(shot: Shot, timeMs: number) {
+    this.recordShot(shot, timeMs, SHOT_EVENT.end);
+    return false;
+  }
+
+  private advanceShot(shot: Shot, tanks: Tank[], victims: number[], credited: number[]) {
+    const duration = Math.max(0, Math.min(STEP_MS, shotAgeMs - shot.ageMs));
+    let remaining = duration;
+    shot.ageMs += duration;
+    while (remaining > CONTACT_EPSILON) {
+      const delta = { x: shot.vx * remaining / 1000, y: shot.vy * remaining / 1000 };
+      const wall = mapContact(this.map, shot, delta, shotRadius);
+      let firstTank: Tank | undefined;
+      let firstTankAt = Infinity;
+      const hitRadius = tankRadius + shotRadius;
+      for (const tank of tanks) {
+        if (!tank.hp || (tank.id === shot.ownerId && !shot.bounces)) continue;
+        const at = distanceSquared(shot, tank) <= hitRadius ** 2 ? 0 : circleContact(shot, delta, tank, hitRadius, true)?.at;
+        if (at === undefined || at >= firstTankAt) continue;
+        firstTank = tank;
+        firstTankAt = at;
+      }
+      const hitsTank = firstTank && (!wall || firstTankAt < wall.at - CONTACT_EPSILON);
+      const fraction = hitsTank ? firstTankAt : wall?.at ?? 1;
+      shot.x += delta.x * fraction;
+      shot.y += delta.y * fraction;
+      remaining *= 1 - fraction;
+      const time = this.elapsedMs + duration - remaining;
+      if (hitsTank && firstTank) {
+        if (--firstTank.hp === 0) {
+          victims.push(firstTank.id);
+          if (firstTank.id !== shot.ownerId) credited.push(shot.ownerId);
+          firstTank.respawnMs = RESPAWN_MS;
+          this.moves.delete(firstTank.id);
+        }
+        return this.endShot(shot, time);
+      }
+      if (!wall) break;
+      if (++shot.bounces > shotBounces) return this.endShot(shot, time);
+      this.recordShot(shot, time, SHOT_EVENT.bounce);
+      const velocity = { x: shot.vx, y: shot.vy };
+      redirect(velocity, wall.normals, 2);
+      shot.vx = velocity.x;
+      shot.vy = velocity.y;
+      for (const normal of wall.normals) {
+        shot.x += normal.x * CONTACT_CLEARANCE;
+        shot.y += normal.y * CONTACT_CLEARANCE;
+      }
+    }
+    return shot.ageMs < shotAgeMs || this.endShot(shot, this.elapsedMs + duration);
+  }
+}

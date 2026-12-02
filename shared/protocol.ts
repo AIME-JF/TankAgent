@@ -1,0 +1,82 @@
+export const ROUND_MS = 120_000;
+export const RESPAWN_MS = 3_000;
+export const OBSERVER_INTERVAL_MS = 200;
+export const MAX_CODE_LENGTH = 12_000;
+export const MAX_TANK_NAME_LENGTH = 24;
+export const DECISION_INTERVAL_MS = 100;
+export const MAX_DECISION_BATCH_MS = 300;
+export const DEFAULT_MAX_TANKS = 24;
+export const PHYSICS = {
+  stepMs: 25, tankRadius: 14, moveSpeed: 115, turnSpeed: 3.8, hitPoints: 2,
+  shotSpeed: 340, shotRadius: 3, muzzleOffset: 19, reloadMs: 550,
+  spawnReloadMs: 250, shotAgeMs: 2_200, shotBounces: 2,
+} as const;
+export const MAP_RULES = { initialWidth: 960, initialHeight: 496, tanksPerStage: 5, growWidth: 192, growHeight: 96 } as const;
+export const BOT_LIMITS = { memoryBytes: 2 * 1024 * 1024, stackBytes: 128 * 1024, loadMs: 45, decisionMs: 3, validationMs: 20 } as const;
+
+export interface Point { x: number; y: number }
+export interface Wall extends Point { width: number; height: number }
+export interface ArenaMap { width: number; height: number; revision: number; walls: Wall[] }
+
+export type Direction = -1 | 0 | 1;
+export interface Action { move: Direction; turn: Direction; fire: boolean }
+export const IDLE: Readonly<Action> = { move: 0, turn: 0, fire: false };
+
+export interface BotTank extends Point { id: number; angle: number; hp: number }
+export interface BotShot extends Point { angle: number; ownerId: number }
+export interface BotWorld { map: ArenaMap; tanks: BotTank[]; shots: BotShot[] }
+export interface BotState {
+  self: BotTank;
+  enemies: BotTank[];
+  bullets: BotShot[];
+  map: ArenaMap;
+}
+
+export interface Account { id: number; username: string; color: string }
+export type Role = "player" | "admin" | "owner";
+export interface SessionAccount extends Account { role: Role }
+export const TANK_LABELS = ["full", "username", "hidden"] as const;
+export type TankLabel = typeof TANK_LABELS[number];
+export interface TankProfile {
+  code: string;
+  active: boolean;
+  tankName: string;
+  label: TankLabel;
+}
+export interface TankDetails { tank: TankProfile | null; score: Score | null }
+export interface AdminPlayer extends SessionAccount {
+  login: "feishu" | "password";
+  tankName: string | null;
+  active: boolean;
+}
+export interface RoundResult { round: number; participants: number; kills: number }
+export interface Score extends Account {
+  active: boolean;
+  tankName: string | null;
+  label: TankLabel;
+  totalKills: number;
+  roundKills: number;
+  rounds: number;
+  finishedKills: number;
+}
+
+export type TankFrame = [id: number, x: number, y: number, angle: number, hp: number, respawnMs: number];
+export type ShotFrame = [id: number, x: number, y: number];
+export const SHOT_EVENT = { launch: 0, bounce: 1, end: 2 } as const;
+export type ShotEventKind = typeof SHOT_EVENT[keyof typeof SHOT_EVENT];
+export type ShotEvent = [id: number, timeMs: number, x: number, y: number, kind: ShotEventKind];
+export interface ArenaFrame {
+  type: "frame";
+  round: number;
+  elapsedMs: number;
+  running: boolean;
+  entrants: number;
+  tanks: TankFrame[];
+  shots: ShotFrame[];
+  shotEvents?: ShotEvent[];
+}
+
+export function frameTime(frame: ArenaFrame) { return (frame.round - 1) * ROUND_MS + frame.elapsedMs; }
+
+export type ServerMessage = ArenaFrame | { type: "map"; map: ArenaMap }
+  | { type: "scores"; scores: Score[] };

@@ -1,0 +1,30 @@
+services:
+  arena:
+    build: .
+    restart: unless-stopped
+    init: true
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:3180}
+      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
+      FEISHU_TENANT_KEY: ${FEISHU_TENANT_KEY:-}
+      FEISHU_OWNER_ID: ${FEISHU_OWNER_ID:-}
+      ARENA_MAX_TANKS: ${ARENA_MAX_TANKS:-24}
+      ARENA_MAX_SPECTATORS: ${ARENA_MAX_SPECTATORS:-30}
+    ports:
+      - "127.0.0.1:${ARENA_PORT:-3180}:3180"
+    volumes:
+      - arena-data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3180/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 4s
+      retries: 3
+
+volumes:
+  arena-data:

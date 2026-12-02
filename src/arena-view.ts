@@ -1,0 +1,273 @@
+import { frameTime, OBSERVER_INTERVAL_MS, SHOT_EVENT, type ArenaFrame, type ArenaMap, type Score, type TankFrame } from "../shared/protocol.js";
+
+function mix(a: number, b: number, t: number) { return a + (b - a) * t; }
+
+type ShotPoint = [timeMs: number, x: number, y: number];
+interface ShotTrack { points: ShotPoint[]; ends: boolean }
+
+function shotTracks(previous: ArenaFrame, current: ArenaFrame) {
+  const from = frameTime(previous);
+  const to = frameTime(current);
+  const tracks = new Map<number, ShotTrack>();
+  function add(id: number, time: number, x: number, y: number, ends = false) {
+    let track = tracks.get(id);
+    if (!track) {
+      track = { points: [], ends: false };
+      tracks.set(id, track);
+    }
+    if (track.points.at(-1)?.[0] === time) track.points.pop();
+    track.points.push([time, x, y]);
+    track.ends = ends;
+  }
+  for (const [id, x, y] of previous.shots) add(id, from, x, y);
+  for (const [id, time, x, y, kind] of current.shotEvents ?? []) {
+    if (time >= from && time <= to) add(id, time, x, y, kind === SHOT_EVENT.end);
+  }
+  const active = new Set<number>();
+  for (const [id, x, y] of current.shots) {
+    active.add(id);
+    const last = tracks.get(id)?.points.at(-1);
+    if (last?.[0] !== to) add(id, to, x, y);
+  }
+  for (const [id, track] of tracks) {
+    if (track.ends || active.has(id)) continue;
+    const [, x, y] = track.points.at(-1)!;
+    add(id, to, x, y, true);
+  }
+  return tracks;
+}
+
+function shotPosition({ points, ends }: ShotTrack, time: number) {
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (time < first[0] || (ends && time >= last[0])) return;
+  for (let index = 1; index < points.length; index++) {
+    const [to, x, y] = points[index];
+    if (time > to) continue;
+    const [from, oldX, oldY] = points[index - 1];
+    const t = (time - from) / (to - from);
+    return { x: mix(oldX, x, t), y: mix(oldY, y, t) };
+  }
+  return { x: last[1], y: last[2] };
+}
+
+function arenaColors(canvas: HTMLCanvasElement) {
+  const style = getComputedStyle(canvas);
+  const color = (name: string) => style.getPropertyValue(`--arena-${name}`).trim();
+  return {
+    outside: color("outside"), paper: color("paper"), grid: color("grid"), major: color("major"),
+    border: color("border"), wall: color("wall"), wallFace: color("wall-face"), ink: color("ink"), shot: color("shot"),
+  };
+}
+
+function drawGrid(ctx: CanvasRenderingContext2D, map: ArenaMap, step: number, color: string) {
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  for (let x = step; x < map.width; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, map.height); }
+  for (let y = step; y < map.height; y += step) { ctx.moveTo(0, y); ctx.lineTo(map.width, y); }
+  ctx.stroke();
+}
+
+function armorPiece(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number,
+  radius: number, fill: string, outline = false) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, radius);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (outline) ctx.stroke();
+}
+
+export class ArenaView {
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly colors: ReturnType<typeof arenaColors>;
+  private map?: ArenaMap;
+  private frame?: ArenaFrame;
+  private oldTanks = new Map<number, TankFrame>();
+  private shotPaths?: Map<number, ShotTrack>;
+  private byId = new Map<number, Score>();
+  private receivedAt = 0;
+  private previousTime = 0;
+  private playbackMs = 0;
+  private snapNextFrame = false;
+  private pending = false;
+  private personalId?: number;
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("此浏览器无法绘制竞技场。");
+    this.ctx = context;
+    this.colors = arenaColors(canvas);
+    new ResizeObserver(() => this.schedule()).observe(canvas);
+  }
+
+  setMap(map: ArenaMap) {
+    if (this.map && this.map.revision !== map.revision) this.resetMotion();
+    this.map = map;
+    this.schedule();
+  }
+  setScores(scores: Score[]) { this.byId = new Map(scores.map(score => [score.id, score])); this.schedule(); }
+  setPersonal(id?: number) { this.personalId = id; this.schedule(); }
+
+  resetMotion() {
+    this.snapNextFrame = true;
+    this.oldTanks.clear();
+    this.shotPaths = undefined;
+    this.playbackMs = 0;
+  }
+
+  setFrame(frame: ArenaFrame) {
+    const now = performance.now();
+    const previous = this.frame;
+    const elapsed = previous ? frameTime(frame) - frameTime(previous) : 0;
+    const arrival = now - this.receivedAt;
+    if (!this.snapNextFrame && previous && previous.running && frame.running && elapsed > 0 && elapsed <= OBSERVER_INTERVAL_MS * 2
+      && arrival <= OBSERVER_INTERVAL_MS * 3) {
+      this.previousTime = frameTime(previous);
+      this.playbackMs = Math.max(OBSERVER_INTERVAL_MS * .75, Math.min(OBSERVER_INTERVAL_MS, arrival));
+      this.oldTanks = new Map(previous.tanks.map(tank => [tank[0], tank]));
+      this.shotPaths = shotTracks(previous, frame);
+    } else {
+      this.resetMotion();
+    }
+    this.snapNextFrame = false;
+    this.frame = frame;
+    this.receivedAt = now;
+    this.schedule();
+  }
+
+  private schedule() {
+    if (this.pending) return;
+    this.pending = true;
+    requestAnimationFrame(now => { this.pending = false; this.paint(now); });
+  }
+
+  private paint(now: number) {
+    const { canvas, ctx, map, colors } = this;
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    if (!width || !height) return;
+    const pixelsWide = Math.round(width * ratio);
+    const pixelsHigh = Math.round(height * ratio);
+    if (canvas.width !== pixelsWide || canvas.height !== pixelsHigh) {
+      canvas.width = pixelsWide;
+      canvas.height = pixelsHigh;
+    }
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.fillStyle = colors.outside;
+    ctx.fillRect(0, 0, width, height);
+    if (!map) return;
+    const margin = width < 550 ? 13 : 24;
+    const scale = Math.min((width - margin * 2) / map.width, (height - margin * 2) / map.height);
+    if (scale <= 0) return;
+    ctx.save();
+    ctx.translate((width - map.width * scale) / 2, (height - map.height * scale) / 2);
+    ctx.scale(scale, scale);
+
+    ctx.fillStyle = colors.paper;
+    ctx.fillRect(0, 0, map.width, map.height);
+    ctx.lineWidth = 1 / scale;
+    drawGrid(ctx, map, 24, colors.grid);
+    drawGrid(ctx, map, 96, colors.major);
+    for (const wall of map.walls) {
+      ctx.fillStyle = colors.wall;
+      ctx.beginPath();
+      ctx.roundRect(wall.x, wall.y, wall.width, wall.height, 2);
+      ctx.fill();
+      ctx.fillStyle = colors.wallFace;
+      if (wall.width > wall.height) ctx.fillRect(wall.x + 2.5, wall.y + 2, wall.width - 5, 1.4);
+      else ctx.fillRect(wall.x + 2, wall.y + 2.5, 1.4, wall.height - 5);
+    }
+    ctx.strokeStyle = colors.border;
+    ctx.lineWidth = 1.5 / scale;
+    ctx.strokeRect(0, 0, map.width, map.height);
+
+    const frame = this.frame;
+    const progress = this.playbackMs ? Math.max(0, Math.min(1, (now - this.receivedAt) / this.playbackMs)) : 1;
+    const drawShot = (x: number, y: number) => {
+      ctx.beginPath();
+      ctx.fillStyle = colors.shot;
+      ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    if (frame && this.shotPaths && progress < 1) {
+      const time = mix(this.previousTime, frameTime(frame), progress);
+      for (const track of this.shotPaths.values()) {
+        const position = shotPosition(track, time);
+        if (position) drawShot(position.x, position.y);
+      }
+    } else {
+      for (const [, x, y] of frame?.shots ?? []) drawShot(x, y);
+    }
+    for (const [id, x, y, angle, hp, respawnMs] of frame?.tanks ?? []) {
+      const old = this.oldTanks.get(id);
+      const smooth = old && old[4] > 0 && hp > 0 && Math.hypot(x - old[1], y - old[2]) <= 70;
+      const delta = smooth ? Math.atan2(Math.sin(angle - old[3]), Math.cos(angle - old[3])) : 0;
+      this.drawTank(id, smooth ? mix(old[1], x, progress) : x, smooth ? mix(old[2], y, progress) : y,
+        smooth ? old[3] + delta * progress : angle, hp, respawnMs, scale);
+    }
+    ctx.restore();
+    if (frame && progress < 1) this.schedule();
+  }
+
+  private drawTank(id: number, x: number, y: number, angle: number, hp: number, respawnMs: number, scale: number) {
+    const { ctx, colors } = this;
+    const entry = this.byId.get(id);
+    const color = entry?.color ?? colors.shot;
+    ctx.save();
+    ctx.translate(x, y);
+    if (hp) {
+      if (id === this.personalId) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, 20, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      this.drawArmor(angle, color, hp);
+    } else {
+      ctx.strokeStyle = `${color}88`;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 13, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.font = `700 ${Math.max(13, 11 / scale)}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.lineWidth = 3 / scale;
+    ctx.strokeStyle = colors.paper;
+    ctx.fillStyle = hp ? colors.ink : color;
+    const username = entry?.username ?? `#${id}`;
+    const name = entry?.label === "hidden" ? "" : entry?.tankName ? `${username}（${entry.tankName}）` : username;
+    const label = hp ? name : [name, `${(respawnMs / 1000).toFixed(1)}s`].filter(Boolean).join(" · ");
+    if (label) {
+      ctx.strokeText(label, 0, -21);
+      ctx.fillText(label, 0, -21);
+    }
+    ctx.restore();
+  }
+
+  private drawArmor(angle: number, color: string, hp: number) {
+    const { ctx, colors } = this;
+    ctx.save();
+    // The sprite faces up in local coordinates. Angle zero in the arena faces right.
+    ctx.rotate(angle + Math.PI / 2);
+    ctx.scale(.6, .6);
+    ctx.strokeStyle = colors.ink;
+    ctx.lineWidth = 2;
+
+    for (const x of [-21, 12]) {
+      armorPiece(ctx, x, -16, 9, 37, 3, colors.paper, true);
+      armorPiece(ctx, x + 3.5, -9, 2, 22, 1, colors.wall);
+    }
+    armorPiece(ctx, -12, -18, 24, 40, 4, colors.paper, true);
+    armorPiece(ctx, -3, -30, 6, 20, 1.7, colors.paper, true);
+    armorPiece(ctx, -8, -12, 16, 16, 3, color);
+    for (let point = 0; point < 2; point++) {
+      armorPiece(ctx, -7 + point * 8, 11, 6, 3, 1.3, point < hp ? color : colors.wallFace);
+    }
+    ctx.restore();
+  }
+}
