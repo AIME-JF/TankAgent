@@ -21,7 +21,6 @@
   --arena-major: #dfe9f7;
   --arena-border: #91a8c9;
   --arena-wall: #788ca9;
-  --arena-wall-face: #afbed3;
   --arena-ink: #142238;
   --arena-shot: #2856bc;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
@@ -167,8 +166,14 @@ canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%
 .board-mode { color: var(--ink); font-weight: 650; }
 .board-waiting { border-inline-start: 1px solid var(--line); padding-inline-start: 11px; }
 .board-rules { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 13px; margin-inline-start: auto; }
-.board:fullscreen { display: flex; flex-direction: column; border: 0; border-radius: 0; }
-.board:fullscreen .canvas-zone { flex: 1; min-height: 0; aspect-ratio: auto; }
+:root:fullscreen { overflow: auto; }
+:root:fullscreen .workspace, :root:fullscreen .site-inner { width: calc(100% - 32px); }
+:root:fullscreen .workspace { padding-block: 12px; }
+@media (min-width: 881px) {
+  :root:fullscreen .arena-layout:not(:has(.editor[open]:not(:modal))) { min-height: max(420px, calc(100dvh - 89px)); }
+  :root:fullscreen .arena-layout:not(:has(.editor[open]:not(:modal))) .board { display: flex; flex-direction: column; }
+  :root:fullscreen .arena-layout:not(:has(.editor[open]:not(:modal))) .canvas-zone { flex: 1; min-height: 0; aspect-ratio: auto; }
+}
 
 .scores { display: flex; flex-direction: column; min-height: 0; }
 .score-scroll { flex: 1 1 0; min-height: 0; overflow: auto; }
@@ -261,10 +266,26 @@ dialog::backdrop { background: #101b36a3; }
 .feishu-row .button { display: flex; }
 .form-error { padding: 9px; border: 1px solid #f2d4d6; border-radius: 5px; color: #90323f; background: #fff4f5; font-size: .875rem; line-height: 1.45; }
 .editor { width: min(calc(100% - 24px), 720px); }
+.editor[open]:not(:modal) {
+  position: static;
+  width: 100%;
+  min-width: 0;
+  max-height: none;
+  margin: 0;
+  align-self: start;
+  padding: 15px;
+  box-shadow: none;
+}
+.editor[open]:not(:modal) .dialog-head { align-items: center; }
 .editor-form { display: grid; gap: 12px; }
 .editor-label, .editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .editor-label label { font-family: var(--mono); }
+.code-count { margin-inline-start: auto; font: .75rem var(--mono); color: var(--muted); white-space: nowrap; }
 .editor-actions { justify-content: flex-end; flex-wrap: wrap; }
+.editor-shortcuts, .diagnostics, .editor-status { color: var(--muted); font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; }
+.editor-status { color: var(--live); }
+.editor .diagnostics { border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; background: var(--surface-soft); }
+.diagnostics .diagnostic-issue { color: #923445; }
 .tank-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .tank-settings label { font-size: .875rem; font-weight: 680; }
 .tank-settings label small { color: var(--muted); font-weight: 500; }
@@ -305,6 +326,18 @@ dialog::backdrop { background: #101b36a3; }
 .admin-detail { color: var(--muted); font-size: .875rem; margin-bottom: 8px; }
 .admin-pagination { justify-content: flex-end; margin: 10px 0 0; }
 .button-danger { color: #96323f; }
+
+@media (min-width: 1024px) {
+  .arena-layout:has(.editor[open]:not(:modal)) {
+    grid-template-columns: minmax(0, 1fr) 320px clamp(340px, 30vw, 460px);
+  }
+}
+@media (1024px <= width < 1400px) {
+  .arena-layout:has(.editor[open]:not(:modal)) { grid-template-columns: minmax(0, 1fr) clamp(340px, 36vw, 460px); }
+  .arena-layout:has(.editor[open]:not(:modal)) .scores { grid-column: 1; grid-row: 2; }
+  .arena-layout:has(.editor[open]:not(:modal)) .score-scroll { flex: 1 1 auto; max-height: 220px; }
+  .arena-layout .editor[open]:not(:modal) { grid-column: 2; grid-row: 1 / span 2; }
+}
 
 @media (max-width: 880px) {
   .shell { width: calc(100% - 32px); }

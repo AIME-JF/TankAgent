@@ -2,8 +2,8 @@ import {
   DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, encodeDecision, IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
   type Action, type ArenaFrame, type ArenaMap, type BotWorld, type Point, type ShotEvent, type ShotEventKind,
 } from "../shared/protocol.js";
-import { applyWallShift, circleContact, CONTACT_EPSILON, expandMap, includeContact, initialMap, mapContact,
-  obstructed, planWallShift, resizeMapToStage, type WallShift } from "./map.js";
+import { applyWallShift, circleContact, CONTACT_EPSILON, includeContact, initialMap, mapContact, needsTerrainUpdate,
+  obstructed, planWallShift, updateRoundTerrain, type TerrainOccupant, type WallShift } from "./map.js";
 
 export const STEP_MS = PHYSICS.stepMs;
 const { moveSpeed, turnSpeed, shotSpeed, shotRadius, reloadMs, shotAgeMs, shotBounces, hitPoints, tankRadius } = PHYSICS;
@@ -140,7 +140,8 @@ export class Arena {
     this.elapsedMs = saved?.elapsedMs ?? 0;
     this.nextShotId = saved?.nextShotId ?? 1;
     this.shots = saved?.shots ?? [];
-    this.pendingWallShift = saved?.pendingWallShift;
+    const pending = saved?.pendingWallShift;
+    if (pending?.applyAtMs === this.round * ROUND_MS && !needsTerrainUpdate(this.map, this.map.stage)) this.pendingWallShift = pending;
     for (const tank of saved?.tanks ?? []) this.tanks.set(tank.id, tank);
   }
 
@@ -249,44 +250,48 @@ export class Arena {
     const closed = this.round !== playingRound;
     const terrainChange = this.advanceTerrain(before, closed);
     const mapChanged = terrainChange === "map";
-    if (mapChanged) this.moves.clear();
     return { playingRound, participants, closed, mapChanged, wallWarningChanged: terrainChange === "warning", victims, credited, repositioned };
   }
 
   private advanceTerrain(before: number, closed: boolean) {
-    if (closed && this.growIfNeeded()) {
-      this.pendingWallShift = undefined;
-      return "map";
-    }
-    if (before === this.elapsedMs) return;
-
     const pending = this.pendingWallShift;
-    if (pending) {
-      if (this.elapsedMs < pending.applyAtMs) return;
+    if (closed) {
       this.pendingWallShift = undefined;
-      const map = applyWallShift(this.map, pending.shift, this.occupants());
+      const occupants = this.occupants();
+      const next = updateRoundTerrain(this.map, this.nextStage(), occupants);
+      if (next) {
+        if (next.width !== this.map.width || next.height !== this.map.height) this.moves.clear();
+        this.map = next;
+        return "map";
+      }
+      if (!pending) return;
+      const map = applyWallShift(this.map, pending.shift, occupants);
       if (!map) return "warning";
       this.map = map;
       return "map";
     }
 
-    const interval = MAP_RULES.wallShiftIntervalMs;
-    if (Math.floor(before / interval) === Math.floor(this.elapsedMs / interval)) return;
+    const roundEnd = this.round * ROUND_MS;
+    const warningStart = roundEnd - MAP_RULES.wallWarningMs;
+    if (pending || before >= warningStart || this.elapsedMs < warningStart) return;
+    if (needsTerrainUpdate(this.map, this.nextStage())) return;
+
     const shift = planWallShift(this.map, this.occupants());
     if (!shift) return;
-    this.pendingWallShift = { shift, applyAtMs: this.elapsedMs + MAP_RULES.wallWarningMs };
+    this.pendingWallShift = { shift, applyAtMs: roundEnd };
     return "warning";
   }
 
-  private occupants() { return [...this.tanks.values(), ...this.shots]; }
+  private occupants(): TerrainOccupant[] {
+    return [
+      ...Array.from(this.tanks.values(), ({ x, y }) => ({ x, y, radius: tankRadius + 1 })),
+      ...this.shots.map(({ x, y }) => ({ x, y, radius: shotRadius + 1 })),
+    ];
+  }
 
-  private growIfNeeded() {
-    const desired = Math.max(1, Math.ceil(this.entrants / MAP_RULES.tanksPerStage));
-    const sized = resizeMapToStage(this.map);
-    const next = desired > sized.stage ? expandMap(sized, this.occupants()) : sized;
-    if (next === this.map) return false;
-    this.map = next;
-    return true;
+  private nextStage() {
+    const stage = this.map.stage;
+    return this.entrants > stage * MAP_RULES.tanksPerStage ? stage + 1 : stage;
   }
 
   private place(tank: Tank) {

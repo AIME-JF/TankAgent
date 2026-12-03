@@ -98,6 +98,11 @@ app.get("/api/tank", (req, res) => {
   if (!user) { res.status(401).json({ error: "请先登录。" }); return; }
   res.json({ tank: store.tankProfile(user.id), score: store.personalScore(user.id) });
 });
+app.get("/api/tank/diagnostics", (req, res) => {
+  const user = account(req);
+  if (!user) { res.status(401).json({ error: "请先登录。" }); return; }
+  res.json({ diagnostics: bots.diagnostics(programs.get(user.id), arena.round) });
+});
 app.put("/api/tank", async (req, res) => {
   const user = account(req);
   if (!user) { res.status(401).json({ error: "请先登录。" }); return; }
@@ -151,6 +156,7 @@ function removeFromArena(id: number, change: () => boolean) {
     if (!changed) return false;
   } catch (error) { arena = new Arena(before); throw error; }
   programs.delete(id);
+  bots.clearDiagnostics(id);
   sendScores();
   return true;
 }
@@ -237,6 +243,7 @@ app.post("/api/admin/arena/reset", (req, res) => {
   const next = new Arena();
   for (const id of programs.keys()) next.join(id);
   store.resetRounds(next.save());
+  bots.clearDiagnostics();
   arena = next;
   strategyTime.clear();
   bots.close();
@@ -326,14 +333,20 @@ const decisionLoop = setInterval(async () => {
   takingDecisions = true;
   const startedAt = performance.now();
   const decisionArena = arena;
+  const round = decisionArena.round;
   const map = decisionArena.map;
   const lastReposition = decisionArena.lastReposition;
   const batch = [...programs.values()];
   try {
-    const actions = await bots.decide(decisionArena.botWorld(), batch);
+    const { actions, readings } = await bots.decide(decisionArena.botWorld(), batch);
     if (arena !== decisionArena || map !== arena.map || lastReposition !== arena.lastReposition) return;
-    for (const bot of batch) if (programs.get(bot.id) !== bot) actions.delete(bot.id);
-    arena.setActions(performance.now() - startedAt <= MAX_DECISION_BATCH_MS ? actions : new Map());
+    const onTime = performance.now() - startedAt <= MAX_DECISION_BATCH_MS;
+    for (const bot of batch) {
+      if (programs.get(bot.id) !== bot) { actions.delete(bot.id); continue; }
+      const reading = readings.get(bot.id);
+      if (reading && round === arena.round) bots.record(bot, round, reading);
+    }
+    arena.setActions(onTime ? actions : new Map());
   } catch { arena.setActions(new Map()); }
   finally { takingDecisions = false; }
 }, DECISION_INTERVAL_MS);

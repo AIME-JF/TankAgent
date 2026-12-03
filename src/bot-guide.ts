@@ -171,8 +171,8 @@ export function guide(maxTanks: number): GuideSection[] {
         `服务器每 ${p.stepMs} 毫秒推进物理，按转向、移动、尝试开火的顺序执行。坦克半径 ${p.tankRadius}，前进和后退速度均为 ${p.moveSpeed} 坐标单位/秒，转速 ${p.turnSpeed} 弧度/秒。车身与炮口共用一个方向。坦克沿完整方向移到接触点，再用该步剩余的位移沿接触面滑动，不能穿过墙、边界或其他坦克。`,
         `两次开火尝试至少间隔 ${p.reloadMs} 毫秒，出生后首炮冷却 ${p.spawnReloadMs} 毫秒。持续返回 fire: true 会在冷却完成后尝试开火。炮弹从车体中心沿朝向偏移 ${p.muzzleOffset} 个单位生成；炮口被阻挡时也会消耗本次冷却。`,
         `炮弹速度 ${p.shotSpeed} 单位/秒、半径 ${p.shotRadius}，寿命约 ${p.shotAgeMs / 1000} 秒。碰墙或边界最多反弹 ${p.shotBounces} 次，下一次碰撞时消失。撞竖面反转 x 方向，撞横面反转 y 方向，擦到墙角按接触法线反射。炮弹命中首个触及的坦克后消失；自己的炮弹至少反弹一次后也能打中自己。`,
-        `初始地图 ${m.initialWidth} × ${m.initialHeight}。每 ${m.tanksPerStage} 台为一档，超过当前地图承载档位时，结算后最多扩一档，尺寸增加 ${m.growWidth} × ${m.growHeight}，并可能旋转旧区域内的一面墙。人数减少后保留已经扩大的地图。`,
-        `每 ${m.wallShiftIntervalMs / 1000} 秒有效对战时间尝试换一面内墙，提前 ${m.wallWarningMs / 1000} 秒预告。换墙时检测坦克、炮弹和地图连通性，位置不安全就取消本次换墙。根据 revision 检测实际地形更新，丢弃旧路径和墙体缓存。`,
+        `初始地图 ${m.initialWidth} × ${m.initialHeight}，墙体厚 ${m.wallThickness} 单位。两组 L 形掩体位于对角，中央断墙留有开口，两侧错位通道可绕过断墙，主通道至少留 ${m.mainLaneWidth} 单位净宽。每 ${m.tanksPerStage} 台为一档，超过当前地图承载档位时，结算后最多扩一档，尺寸增加 ${m.growWidth} × ${m.growHeight}。人数减少后保留已经扩大的地图。`,
+        `同档内只允许一面短墙在预设掩体位置之间换位。每轮结束前 ${m.wallWarningMs / 1000} 秒尝试预告，新一轮开场时检测坦克、炮弹和地图连通性，安全才会生效。扩档时优先扩容。根据 revision 检测实际地形更新，丢弃旧路径和墙体缓存。`,
       ],
     },
     {

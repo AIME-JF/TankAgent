@@ -1,7 +1,8 @@
 import "./styles.css";
 import {
-  decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
-  type ArenaFrame, type ArenaMap, type AuthSession, type Score, type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
+  BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
+  type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type Score,
+  type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
 } from "../shared/protocol.js";
 import { installAdminPanel } from "./admin.js";
 import { ArenaView } from "./arena-view.js";
@@ -20,6 +21,9 @@ const join = byId<HTMLButtonElement>("join");
 const username = byId<HTMLInputElement>("username");
 const password = byId<HTMLInputElement>("password");
 const code = byId<HTMLTextAreaElement>("code");
+const editorForm = byId<HTMLFormElement>("editor-form");
+const editorClose = byId<HTMLButtonElement>("editor-close");
+const wideEditor = window.matchMedia("(min-width: 1024px)");
 const tankName = byId<HTMLInputElement>("tank-name");
 const tankLabel = byId<HTMLSelectElement>("tank-label");
 const saveCode = byId<HTMLButtonElement>("save-code");
@@ -37,6 +41,9 @@ let scores: Score[] = [];
 let joinAfterLogin = false;
 let guidePrompt = "";
 let openingEditor = false;
+let editorBaseline: { ownerId: number; code: string; tankName: string; label: string } | undefined;
+let diagnostics: BotDiagnostics | null = null;
+let readingDiagnostics = false;
 let latestFrame: ArenaFrame | undefined;
 let liveConnected = false;
 let selectedTankId: number | undefined;
@@ -46,6 +53,7 @@ let readingStrategies = false;
 
 const STRATEGY_REFRESH_MS = 5_000;
 const STRATEGY_SAMPLE_MS = 3 * ROUND_MS;
+const DIAGNOSTICS_REFRESH_MS = 3_000;
 
 code.maxLength = MAX_CODE_LENGTH;
 tankName.maxLength = MAX_TANK_NAME_LENGTH;
@@ -54,7 +62,6 @@ byId("board-bounces").textContent = `炮弹最多反弹 ${PHYSICS.shotBounces} �
 byId("rules-minutes").textContent = String(ROUND_MS / 60_000);
 byId("rules-respawn").textContent = String(RESPAWN_MS / 1000);
 byId("rules-stalemate").textContent = String(DUEL_STALEMATE_MS / 1000);
-byId("rules-wall-interval").textContent = String(MAP_RULES.wallShiftIntervalMs / 1000);
 byId("rules-wall-warning").textContent = String(MAP_RULES.wallWarningMs / 1000);
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
@@ -177,6 +184,40 @@ function inspectTank(id?: number) {
   syncTankInspection();
 }
 
+function paintDiagnostics() {
+  const labels: Record<BotIssueKind, string> = {
+    timeout: "单次决策超时", exception: "策略抛出异常",
+    "invalid-action": "返回的动作格式无效", "load-error": "策略加载失败",
+  };
+  const active = !!(account && ownTank?.active);
+  const issue = diagnostics?.lastIssue;
+  const summary = diagnostics?.sampleCount
+    ? `近 ${diagnostics.sampleCount} 次平均 ${diagnostics.averageMs.toFixed(2)} ms · 峰值 ${diagnostics.maxMs.toFixed(2)} ms · 预算 ${BOT_LIMITS.decisionMs} ms · 本场超时 ${diagnostics.roundTimeouts} 次`
+    : "等待当前策略的决策样本。";
+  for (const id of ["editor-diagnostics", "personal-diagnostics"]) {
+    byId(id).hidden = !active;
+    text(`${id}-summary`, active ? summary : "");
+    const issueNode = byId(`${id}-issue`);
+    issueNode.hidden = !active || !issue;
+    text(`${id}-issue`, active && issue ? `最近异常 · ${labels[issue.kind]}${issue.message ? ` · ${issue.message}` : ""}` : "");
+  }
+}
+
+async function refreshDiagnostics() {
+  const user = account;
+  const tank = ownTank;
+  if (!user || !tank?.active || document.hidden || readingDiagnostics) return;
+  readingDiagnostics = true;
+  try {
+    const result = await request<{ diagnostics: BotDiagnostics | null }>("/api/tank/diagnostics");
+    if (account !== user || ownTank !== tank) return;
+    diagnostics = result.diagnostics;
+    paintDiagnostics();
+  } catch (error) {
+    if (error instanceof RequestError && error.status === 401) void checkCurrentSession();
+  } finally { readingDiagnostics = false; }
+}
+
 function paintAccount() {
   authButton.hidden = !!account;
   logout.hidden = !account;
@@ -194,6 +235,7 @@ function paintAccount() {
     ? `${account.username} · ${isActive ? "参赛中，退出登录也会继续参赛" : "尚未上场"}`
     : "提交 JavaScript 策略，离线后也能继续参赛。";
   join.textContent = ownTank ? "管理坦克" : "创建坦克";
+  paintDiagnostics();
   syncTankInspection();
 }
 
@@ -268,7 +310,9 @@ function setFrame(frame: ArenaFrame) {
   const text = repositionNotice ? "双方已重新布阵" : "";
   if (notice.textContent !== text) notice.textContent = text;
   const terrain = byId("terrain-notice");
-  const terrainText = frame.wallChange ? frame.running ? `${Math.ceil(frame.wallChange.remainingMs / 1000)} 秒后换墙` : "换墙预告已暂停" : "";
+  const terrainText = frame.wallChange
+    ? frame.running ? `下一轮换墙 · ${Math.ceil(frame.wallChange.remainingMs / 1000)} 秒` : "换墙预告已暂停"
+    : "";
   terrain.hidden = !terrainText;
   if (terrain.textContent !== terrainText) terrain.textContent = terrainText;
   view.setFrame(frame);
@@ -353,10 +397,16 @@ async function loadTank() {
   const user = account;
   const result = user ? await request<TankDetails>("/api/tank") : null;
   if (account !== user) return;
+  updateOwnTank(result);
+  for (const row of ranking.rows) row.classList.toggle("your-score", row.dataset.userId === String(account?.id));
+}
+
+function updateOwnTank(result: TankDetails | null) {
+  if (!result?.tank?.active || result.tank.code !== ownTank?.code) diagnostics = null;
   ownTank = result?.tank ?? null;
   ownScore = result?.score ?? null;
   paintAccount();
-  for (const row of ranking.rows) row.classList.toggle("your-score", row.dataset.userId === String(account?.id));
+  void refreshDiagnostics();
 }
 
 async function checkCurrentSession() {
@@ -368,6 +418,9 @@ async function checkCurrentSession() {
     account = state.account;
     feishuLink = state.feishuLink;
     editor.close();
+    editorBaseline = undefined;
+    diagnostics = null;
+    paintDiagnostics();
     await loadTank();
     if (!account) message("notice", "登录已结束，你仍可继续观战。");
   } catch { /* A lost connection alone does not invalidate the session. */ }
@@ -379,23 +432,61 @@ function prepareEditor() {
   saveCode.textContent = ownTank?.active ? "保存坦克" : "提交算法并入场";
 }
 
+function editorValues() { return { code: code.value, tankName: tankName.value, label: tankLabel.value }; }
+
+function updateCodeCount() {
+  text("code-count", `${code.value.length.toLocaleString("zh-CN")} / ${MAX_CODE_LENGTH.toLocaleString("zh-CN")}`);
+}
+
+function showEditor() {
+  if (wideEditor.matches) editor.show();
+  else editor.showModal();
+  editorClose.textContent = wideEditor.matches ? "收起" : "关闭";
+  join.setAttribute("aria-expanded", "true");
+}
+
 async function openEditor() {
   if (!account) { joinAfterLogin = true; openAuth(); return; }
-  if (editor.open || openingEditor) return;
+  if (editor.open) { code.focus({ preventScroll: true }); return; }
+  if (openingEditor) return;
   openingEditor = true;
   try {
     await loadTank();
     if (!account) return;
     prepareEditor();
-    tankName.value = ownTank?.tankName ?? "";
-    tankLabel.value = ownTank?.label ?? "full";
-    code.value = ownTank?.code ?? example;
+    const draft = editorValues();
+    if (editorBaseline?.ownerId !== account.id ||
+        (draft.code === editorBaseline.code && draft.tankName === editorBaseline.tankName && draft.label === editorBaseline.label)) {
+      tankName.value = ownTank?.tankName ?? "";
+      tankLabel.value = ownTank?.label ?? "full";
+      code.value = ownTank?.code ?? example;
+      editorBaseline = { ownerId: account.id, ...editorValues() };
+    }
+    updateCodeCount();
     message("editor-error", "");
+    message("editor-status", "");
     message("guide-status", "");
-    editor.showModal();
+    showEditor();
+    code.focus({ preventScroll: true });
   } catch (error) { message("notice", errorText(error)); }
   finally { openingEditor = false; }
 }
+
+wideEditor.addEventListener("change", () => {
+  if (!editor.open) return;
+  const focused = document.activeElement;
+  editor.close();
+  showEditor();
+  if (focused instanceof HTMLElement && editor.contains(focused)) focused.focus({ preventScroll: true });
+});
+editor.addEventListener("close", () => {
+  if (editor.open) return;
+  join.setAttribute("aria-expanded", "false");
+  if (account) join.focus({ preventScroll: true });
+});
+join.setAttribute("aria-expanded", "false");
+window.setInterval(() => void refreshDiagnostics(), DIAGNOSTICS_REFRESH_MS);
+document.addEventListener("visibilitychange", () => void refreshDiagnostics());
 
 authButton.addEventListener("click", () => { joinAfterLogin = false; openAuth(); });
 canvas.addEventListener("click", event => {
@@ -478,13 +569,54 @@ logout.addEventListener("click", async () => {
     const tankContinues = ownTank?.active;
     account = null;
     feishuLink = null;
+    editor.close();
+    editorBaseline = undefined;
     await loadTank();
     message("notice", tankContinues ? "已退出登录，你的坦克仍在赛场。" : "已退出登录，仍可继续观战。");
   } catch (error) { message("notice", errorText(error)); }
   finally { logout.disabled = false; }
 });
 
-byId("fill-example").addEventListener("click", () => { code.value = example; code.focus(); });
+byId("fill-example").addEventListener("click", () => { code.value = example; updateCodeCount(); code.focus(); });
+code.addEventListener("input", updateCodeCount);
+
+function replaceCodeRange(value: string, start: number, end: number, selectionMode: SelectionMode) {
+  if (code.value.length + value.length - (end - start) > MAX_CODE_LENGTH) return false;
+  code.setRangeText(value, start, end, selectionMode);
+  updateCodeCount();
+  return true;
+}
+
+code.addEventListener("keydown", event => {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === "Escape") { event.preventDefault(); editorClose.focus(); return; }
+  if (event.key !== "Tab" && event.key !== "Enter") return;
+  event.preventDefault();
+  const { value, selectionStart: start, selectionEnd: end } = code;
+  const lineStart = value.slice(0, start).lastIndexOf("\n") + 1;
+  if (event.key === "Enter") {
+    const indent = value.slice(lineStart, start).match(/^[ \t]*/)?.[0] ?? "";
+    replaceCodeRange(`\n${indent}`, start, end, "end");
+    return;
+  }
+  if (!event.shiftKey && start === end) { replaceCodeRange("  ", start, end, "end"); return; }
+  const lastLine = end > start && value[end - 1] === "\n" ? end - 1 : end;
+  const nextLine = value.indexOf("\n", lastLine);
+  const rangeEnd = nextLine < 0 ? value.length : nextLine;
+  const original = value.slice(lineStart, rangeEnd);
+  const replacement = original.split("\n").map(line => event.shiftKey ? line.replace(/^(?: {1,2}|\t)/, "") : `  ${line}`).join("\n");
+  if (!replaceCodeRange(replacement, lineStart, rangeEnd, "select")) return;
+  if (start === end) {
+    const caret = Math.max(lineStart, start + replacement.length - original.length);
+    code.setSelectionRange(caret, caret);
+  }
+});
+editor.addEventListener("keydown", event => {
+  if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey ||
+      (event.key.toLowerCase() !== "s" && event.key !== "Enter")) return;
+  event.preventDefault();
+  if (!saveCode.disabled) editorForm.requestSubmit(saveCode);
+});
 
 function paintGuide(maxTanks: number) {
   const sections = guide(maxTanks);
@@ -531,23 +663,27 @@ byId("copy-guide").addEventListener("click", async () => {
 });
 
 async function editTank(method: "PUT" | "DELETE") {
+  const user = account;
+  if (!user || saveCode.disabled) return;
+  const draft = editorValues();
   saveCode.disabled = true;
   withdraw.disabled = true;
   message("editor-error", "");
+  message("editor-status", "");
   try {
-    const result = await request<TankDetails>("/api/tank", method,
-      method === "PUT" ? { code: code.value, tankName: tankName.value, label: tankLabel.value } : undefined);
-    ownTank = result.tank;
-    ownScore = result.score;
+    const result = await request<TankDetails>("/api/tank", method, method === "PUT" ? draft : undefined);
+    if (account !== user) return;
+    if (method === "PUT") editorBaseline = { ownerId: user.id, ...draft };
+    updateOwnTank(result);
     if (inspectedTankId === account?.id) void refreshStrategies(true);
-    paintAccount();
-    editor.close();
-    message("notice", method === "PUT" ? "坦克已保存，正在参赛。" : "坦克已退场，历史战绩已保存。");
-  } catch (error) { message("editor-error", errorText(error)); }
+    prepareEditor();
+    const status = method === "PUT" ? "策略已保存，坦克正在参赛。" : "坦克已退场，历史战绩已保存。";
+    message(editor.open ? "editor-status" : "notice", status);
+  } catch (error) { if (account === user) message(editor.open ? "editor-error" : "notice", errorText(error)); }
   finally { saveCode.disabled = false; withdraw.disabled = false; }
 }
 
-byId<HTMLFormElement>("editor-form").addEventListener("submit", event => { event.preventDefault(); void editTank("PUT"); });
+editorForm.addEventListener("submit", event => { event.preventDefault(); void editTank("PUT"); });
 withdraw.addEventListener("click", () => { void editTank("DELETE"); });
 
 const fullscreen = byId<HTMLButtonElement>("fullscreen");
@@ -555,7 +691,7 @@ fullscreen.hidden = !document.fullscreenEnabled;
 fullscreen.addEventListener("click", async () => {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else await byId("board").requestFullscreen();
+    else await document.documentElement.requestFullscreen();
   } catch { message("notice", "当前浏览器无法进入全屏。"); }
 });
 document.addEventListener("fullscreenchange", () => { fullscreen.textContent = document.fullscreenElement ? "退出全屏" : "全屏"; });

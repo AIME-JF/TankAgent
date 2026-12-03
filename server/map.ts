@@ -1,40 +1,77 @@
 import { MAP_RULES, PHYSICS, type ArenaMap, type Point, type Wall } from "../shared/protocol.js";
 
 const WALL_MARGIN = 36;
-const WALL_CLEARANCE = PHYSICS.tankRadius * 2 + 4;
-const WALL_SHIFT_GRID = 24;
-const WALL_SHIFT_ATTEMPTS = 64;
-const WALL_SHIFT_CONNECTIVITY_CHECKS = 4;
+const LAYOUT_VERSION = 2;
+const { initialWidth, initialHeight, growWidth, growHeight, wallThickness, mainLaneWidth } = MAP_RULES;
 
-export interface WallShift { index: number; remove: Wall; add: Wall }
+const horizontal = (left: number, right: number, y: number): Wall =>
+  ({ x: left, y: y - wallThickness / 2, width: right - left, height: wallThickness });
+const vertical = (x: number, top: number, bottom: number): Wall =>
+  ({ x: x - wallThickness / 2, y: top, width: wallThickness, height: bottom - top });
 
-export function initialMap(): ArenaMap {
-  return {
-    width: MAP_RULES.initialWidth, height: MAP_RULES.initialHeight, stage: 1, revision: 1,
-    walls: [
-      { x: 148, y: 0, width: 12, height: 153 },
-      { x: 148, y: 147, width: 194, height: 12 },
-      { x: 0, y: 312, width: 157, height: 12 },
-      { x: 146, y: 315, width: 12, height: 98 },
-      { x: 255, y: 261, width: 12, height: 235 },
-      { x: 262, y: 260, width: 148, height: 12 },
-      { x: 400, y: 260, width: 12, height: 92 },
-      { x: 474, y: 0, width: 12, height: 109 },
-      { x: 474, y: 186, width: 183, height: 12 },
-      { x: 647, y: 186, width: 12, height: 142 },
-      { x: 527, y: 386, width: 241, height: 12 },
-      { x: 757, y: 387, width: 12, height: 109 },
-      { x: 757, y: 78, width: 12, height: 162 },
-      { x: 763, y: 78, width: 197, height: 12 },
-      { x: 862, y: 187, width: 12, height: 136 },
-    ],
-  };
+const BASE_WALLS = [
+  horizontal(98, 218, 200), vertical(102, 196, 286),
+  horizontal(864, 990, 422), vertical(986, 342, 426),
+  vertical(540, 174, 244), vertical(540, 316, 378),
+  horizontal(88, 194, 358), vertical(964, 132, 216),
+  vertical(508, 0, 105), vertical(631, 447, initialHeight),
+];
+const BASE_SLOTS = [
+  horizontal(365, 441, 210), horizontal(636, 712, 210), vertical(870, 241, 317), horizontal(368, 444, 344),
+];
+
+type Waypoint = [x: number, y: number];
+
+function passages(...route: Waypoint[]): Wall[] {
+  return route.slice(1).map(([x, y], index) => {
+    const [fromX, fromY] = route[index];
+    return { x: Math.min(x, fromX) - mainLaneWidth / 2, y: Math.min(y, fromY) - mainLaneWidth / 2,
+      width: Math.abs(x - fromX) + mainLaneWidth, height: Math.abs(y - fromY) + mainLaneWidth };
+  });
 }
 
-export function resizeMapToStage(map: ArenaMap): ArenaMap {
-  const width = Math.max(map.width, MAP_RULES.initialWidth + (map.stage - 1) * MAP_RULES.growWidth);
-  const height = Math.max(map.height, MAP_RULES.initialHeight + (map.stage - 1) * MAP_RULES.growHeight);
-  return width === map.width && height === map.height ? map : { ...map, width, height, revision: map.revision + 1 };
+function mainPassages(width: number) {
+  return [
+    ...passages([0, 77], [337, 77], [337, 142], [700, 142], [700, 72], [width, 72]),
+    ...passages([0, 480], [340, 480], [340, 410], [712, 410], [712, 494], [width, 494]),
+    ...passages([257, 77], [257, 480]),
+    ...passages([806, 72], [806, 494]),
+    ...passages([392, 280], [688, 280]),
+  ];
+}
+
+export interface WallShift { index: number; remove: Wall; add: Wall }
+export interface TerrainOccupant extends Point { radius: number }
+
+function stageSize(stage: number) {
+  return { width: initialWidth + (stage - 1) * growWidth, height: initialHeight + (stage - 1) * growHeight };
+}
+
+function coverSlots(stage: number) {
+  const slots = [...BASE_SLOTS];
+  for (let previous = 1; previous < stage; previous++) {
+    slots.push(vertical(stageSize(previous).width + 96, 326, 402));
+  }
+  return slots;
+}
+
+function fixedWalls(stage: number) {
+  const walls = [...BASE_WALLS];
+  for (let previous = 1; previous < stage; previous++) {
+    const { width, height } = stageSize(previous);
+    const southWallStart = previous % 2 ? 392 : 550;
+    walls.push(vertical(width + 96, 132, 214), horizontal(southWallStart, southWallStart + 128, height + 48));
+  }
+  return walls;
+}
+
+export function initialMap(): ArenaMap {
+  return { ...stageSize(1), stage: 1, revision: 1, layoutVersion: LAYOUT_VERSION, walls: [...fixedWalls(1), BASE_SLOTS[0]] };
+}
+
+export function needsTerrainUpdate(map: ArenaMap, stage: number) {
+  const { width, height } = stageSize(stage);
+  return map.layoutVersion !== LAYOUT_VERSION || map.stage !== stage || map.width < width || map.height < height;
 }
 
 function touches(wall: Wall, x: number, y: number, radius: number) {
@@ -43,12 +80,7 @@ function touches(wall: Wall, x: number, y: number, radius: number) {
   return dx * dx + dy * dy <= radius * radius;
 }
 
-function interior(wall: Wall, width: number, height: number) {
-  return wall.x >= WALL_MARGIN && wall.y >= WALL_MARGIN && wall.x + wall.width <= width - WALL_MARGIN
-    && wall.y + wall.height <= height - WALL_MARGIN;
-}
-
-function occupied(wall: Wall, occupants: readonly Point[]) {
+function nearWall(wall: Wall, occupants: readonly Point[]) {
   return occupants.some(({ x, y }) => touches(wall, x, y, WALL_MARGIN));
 }
 
@@ -59,6 +91,14 @@ function separated(a: Wall, b: Wall, gap: number) {
 
 function sameWall(a: Wall, b: Wall) {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function keepsMainLanes(wall: Wall, lanes: readonly Wall[]) {
+  return lanes.every(lane => separated(wall, lane, 0));
+}
+
+function clearSlot(slot: Wall, walls: readonly Wall[], lanes: readonly Wall[]) {
+  return keepsMainLanes(slot, lanes) && walls.every(wall => separated(wall, slot, mainLaneWidth));
 }
 
 export function obstructed(map: ArenaMap, x: number, y: number, radius: number) {
@@ -176,73 +216,54 @@ function connected(map: ArenaMap) {
   return open.size === 0;
 }
 
-export function expandMap(current: ArenaMap, occupants: Point[]): ArenaMap {
-  const { width, height, revision } = current;
-  const map = { width: width + MAP_RULES.growWidth, height: height + MAP_RULES.growHeight,
-    stage: current.stage + 1, revision: revision + 1, walls: [...current.walls] };
-  const newWalls = [
-    { x: width + 82, y: 116, width: 12, height: 112 },
-    { x: width + 102, y: height - 80, width: 90, height: 12 },
-    { x: width / 2 - 100, y: height + 42, width: 170, height: 12 },
-  ];
-  for (const wall of newWalls) {
-    map.walls.push(wall);
-    if (!connected(map)) map.walls.pop();
+export function updateRoundTerrain(map: ArenaMap, stage: number, occupants: readonly TerrainOccupant[]) {
+  if (!needsTerrainUpdate(map, stage)) return;
+  const size = stageSize(stage);
+  const width = Math.max(map.width, size.width);
+  const height = Math.max(map.height, size.height);
+  const lanes = mainPassages(width);
+  const fixed = fixedWalls(stage);
+  const slots = coverSlots(stage);
+  const activeSlot = map.layoutVersion === LAYOUT_VERSION
+    ? slots.find(slot => map.walls.some(wall => sameWall(slot, wall))) : undefined;
+  const clashes = (wall: Wall) => !map.walls.some(old => sameWall(old, wall))
+    && occupants.some(({ x, y, radius }) => touches(wall, x, y, radius));
+  if (fixed.some(wall => !keepsMainLanes(wall, lanes) || clashes(wall))) return;
+
+  for (const slot of activeSlot ? [activeSlot] : slots) {
+    if (!clearSlot(slot, fixed, lanes) || clashes(slot)) continue;
+    const candidate = { width, height, stage, revision: map.revision + 1, layoutVersion: LAYOUT_VERSION, walls: [...fixed, slot] };
+    if (connected(candidate)) return candidate;
   }
-
-  for (let offset = 0; offset < current.walls.length; offset++) {
-    const index = (offset + revision * 5) % current.walls.length;
-    const previous = current.walls[index];
-    if (!interior(previous, width, height)) continue;
-    const next = {
-      x: previous.x + (previous.width - previous.height) / 2,
-      y: previous.y + (previous.height - previous.width) / 2,
-      width: previous.height, height: previous.width,
-    };
-    if (!interior(next, width, height) || occupied(previous, occupants) || occupied(next, occupants)) continue;
-    map.walls[index] = next;
-    if (connected(map)) break;
-    map.walls[index] = previous;
-  }
-  return map;
-}
-
-function candidateMap(map: ArenaMap, shift: WallShift, occupants: readonly Point[]) {
-  const { index, remove, add } = shift;
-  const previous = map.walls[index];
-  if (!previous || !sameWall(previous, remove) || !interior(remove, map.width, map.height)
-    || !interior(add, map.width, map.height) || !separated(remove, add, WALL_CLEARANCE)
-    || occupied(remove, occupants) || occupied(add, occupants)) return;
-  if (map.walls.some((wall, at) => at !== index && !separated(wall, add, WALL_CLEARANCE))) return;
-
-  const walls = [...map.walls];
-  walls[index] = add;
-  return { ...map, walls, revision: map.revision + 1 };
 }
 
 export function applyWallShift(map: ArenaMap, shift: WallShift, occupants: readonly Point[]) {
-  const candidate = candidateMap(map, shift, occupants);
-  return candidate && connected(candidate) ? candidate : undefined;
+  if (needsTerrainUpdate(map, map.stage)) return;
+  const { index, remove, add } = shift;
+  const previous = map.walls[index];
+  if (!previous || !sameWall(previous, remove) || sameWall(remove, add)
+    || nearWall(remove, occupants) || nearWall(add, occupants)) return;
+  const slots = coverSlots(map.stage);
+  if (![remove, add].every(wall => slots.some(slot => sameWall(slot, wall)))) return;
+  if (!clearSlot(add, map.walls.filter((_, at) => at !== index), mainPassages(map.width))) return;
+
+  const walls = [...map.walls];
+  walls[index] = add;
+  const candidate = { ...map, walls, revision: map.revision + 1 };
+  return connected(candidate) ? candidate : undefined;
 }
 
 export function planWallShift(map: ArenaMap, occupants: readonly Point[]): WallShift | undefined {
-  const choices = map.walls.flatMap((wall, index) => interior(wall, map.width, map.height) && !occupied(wall, occupants)
-    ? [{ remove: wall, index }] : []);
-  if (!choices.length) return;
-
-  let connectivityChecks = 0;
-  for (let attempt = 0; attempt < WALL_SHIFT_ATTEMPTS && connectivityChecks < WALL_SHIFT_CONNECTIVITY_CHECKS; attempt++) {
-    const { remove, index } = choices[Math.floor(Math.random() * choices.length)];
-    const [width, height] = Math.random() < .5 ? [remove.width, remove.height] : [remove.height, remove.width];
-    const columns = Math.floor((map.width - width - WALL_MARGIN * 2) / WALL_SHIFT_GRID) + 1;
-    const rows = Math.floor((map.height - height - WALL_MARGIN * 2) / WALL_SHIFT_GRID) + 1;
-    if (columns <= 0 || rows <= 0) continue;
-    const add = { x: WALL_MARGIN + Math.floor(Math.random() * columns) * WALL_SHIFT_GRID,
-      y: WALL_MARGIN + Math.floor(Math.random() * rows) * WALL_SHIFT_GRID, width, height };
+  if (needsTerrainUpdate(map, map.stage)) return;
+  const slots = coverSlots(map.stage);
+  const index = map.walls.findIndex(wall => slots.some(slot => sameWall(slot, wall)));
+  if (index < 0) return;
+  const remove = map.walls[index];
+  if (nearWall(remove, occupants)) return;
+  const active = slots.findIndex(slot => sameWall(slot, remove));
+  for (let offset = 1; offset < slots.length; offset++) {
+    const add = slots[(active + offset) % slots.length];
     const shift = { index, remove, add };
-    const candidate = candidateMap(map, shift, occupants);
-    if (!candidate) continue;
-    connectivityChecks++;
-    if (connected(candidate)) return shift;
+    if (applyWallShift(map, shift, occupants)) return shift;
   }
 }

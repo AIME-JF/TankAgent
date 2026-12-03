@@ -15,13 +15,13 @@ export const PHYSICS = {
 } as const;
 export const MAP_RULES = {
   initialWidth: 1080, initialHeight: 560, tanksPerStage: 5, growWidth: 192, growHeight: 96,
-  wallShiftIntervalMs: 10_000, wallWarningMs: 3_000,
+  wallWarningMs: 3_000, wallThickness: 8, mainLaneWidth: 64,
 } as const;
 export const BOT_LIMITS = { memoryBytes: 2 * 1024 * 1024, stackBytes: 128 * 1024, loadMs: 45, decisionMs: 3, validationMs: 20 } as const;
 
 export interface Point { x: number; y: number }
 export interface Wall extends Point { width: number; height: number }
-export interface ArenaMap { width: number; height: number; stage: number; revision: number; walls: Wall[] }
+export interface ArenaMap { width: number; height: number; stage: number; revision: number; walls: Wall[]; layoutVersion?: number }
 export interface WallChangeNotice { remove: Wall; add: Wall; remainingMs: number }
 
 export type Direction = -1 | 0 | 1;
@@ -68,6 +68,16 @@ export interface TankProfile {
   label: TankLabel;
 }
 export interface TankDetails { tank: TankProfile | null; score: Score | null }
+export type BotIssueKind = "timeout" | "exception" | "invalid-action" | "load-error";
+export interface BotIssue { kind: BotIssueKind; message?: string }
+export interface BotDiagnostics {
+  version: number;
+  sampleCount: number;
+  averageMs: number;
+  maxMs: number;
+  roundTimeouts: number;
+  lastIssue: BotIssue | null;
+}
 export interface AdminPlayer extends SessionAccount {
   login: "feishu" | "password" | "linked";
   tankName: string | null;

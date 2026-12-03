@@ -57,7 +57,7 @@ function arenaColors(canvas: HTMLCanvasElement) {
   const color = (name: string) => style.getPropertyValue(`--arena-${name}`).trim();
   return {
     outside: color("outside"), paper: color("paper"), grid: color("grid"), major: color("major"),
-    border: color("border"), wall: color("wall"), wallFace: color("wall-face"), ink: color("ink"), shot: color("shot"),
+    border: color("border"), wall: color("wall"), ink: color("ink"), shot: color("shot"),
   };
 }
 
@@ -83,6 +83,7 @@ export class ArenaView {
   private readonly colors: ReturnType<typeof arenaColors>;
   private map?: ArenaMap;
   private frame?: ArenaFrame;
+  private frameMapRevision?: number;
   private oldTanks = new Map<number, TankFrame>();
   private shotPaths?: Map<number, ShotTrack>;
   private byId = new Map<number, Score>();
@@ -105,7 +106,7 @@ export class ArenaView {
   }
 
   setMap(map: ArenaMap) {
-    if (this.map && this.map.revision !== map.revision) this.resetMotion();
+    if (this.map && (this.map.width !== map.width || this.map.height !== map.height)) this.resetMotion();
     this.map = map;
     this.schedule();
   }
@@ -154,6 +155,7 @@ export class ArenaView {
     }
     this.snapNextFrame = false;
     this.frame = frame;
+    this.frameMapRevision = this.map?.revision;
     this.receivedAt = now;
     this.schedule();
   }
@@ -195,21 +197,20 @@ export class ArenaView {
     ctx.lineWidth = 1 / scale;
     drawGrid(ctx, map, 24, colors.grid);
     drawGrid(ctx, map, 96, colors.major);
-    for (const wall of map.walls) {
-      ctx.fillStyle = colors.wall;
-      ctx.beginPath();
-      ctx.roundRect(wall.x, wall.y, wall.width, wall.height, 2);
-      ctx.fill();
-      ctx.fillStyle = colors.wallFace;
-      if (wall.width > wall.height) ctx.fillRect(wall.x + 2.5, wall.y + 2, wall.width - 5, 1.4);
-      else ctx.fillRect(wall.x + 2, wall.y + 2.5, 1.4, wall.height - 5);
-    }
+    ctx.fillStyle = colors.wall;
+    for (const wall of map.walls) ctx.fillRect(wall.x, wall.y, wall.width, wall.height);
     ctx.strokeStyle = colors.border;
     ctx.lineWidth = 1.5 / scale;
     ctx.strokeRect(0, 0, map.width, map.height);
 
     const frame = this.frame;
-    if (frame?.wallChange) this.drawWallWarning(frame.wallChange, scale);
+    const warning = this.frameMapRevision === map.revision ? frame?.wallChange : undefined;
+    const sinceFrame = Math.max(0, now - this.receivedAt);
+    const animateWarning = !!warning && !!frame?.running && !this.reducedMotion.matches;
+    if (warning) {
+      const elapsed = animateWarning ? Math.min(sinceFrame, OBSERVER_INTERVAL_MS, warning.remainingMs) : 0;
+      this.drawWallWarning(warning, scale, elapsed);
+    }
     const progress = this.playbackMs ? Math.max(0, Math.min(1, (now - this.receivedAt) / this.playbackMs)) : 1;
     const drawShot = (x: number, y: number) => {
       ctx.beginPath();
@@ -236,25 +237,25 @@ export class ArenaView {
       this.drawTank(id, positionX, positionY, smooth ? old[3] + delta * progress : angle, hp, respawnMs, scale);
     }
     ctx.restore();
-    if (frame && progress < 1) this.schedule();
+    if ((frame && progress < 1) || (animateWarning && sinceFrame < Math.min(warning.remainingMs, OBSERVER_INTERVAL_MS))) this.schedule();
   }
 
-  private drawWallWarning({ remove, add, remainingMs }: WallChangeNotice, scale: number) {
+  private drawWallWarning({ remove, add, remainingMs }: WallChangeNotice, scale: number, elapsed: number) {
     const { ctx } = this;
-    const seconds = (MAP_RULES.wallWarningMs - remainingMs) / 1000;
-    const pulse = this.reducedMotion.matches ? .75 : .65 + .25 * Math.cos(seconds * Math.PI * 2);
+    const seconds = (MAP_RULES.wallWarningMs - remainingMs + elapsed) / 1000;
+    const pulse = this.reducedMotion.matches ? .9 : .6 + .35 * Math.cos(seconds * Math.PI * 2);
 
     ctx.save();
-    ctx.lineWidth = 2 / scale;
+    ctx.lineWidth = 3 / scale;
     ctx.globalAlpha = pulse;
-    ctx.strokeStyle = "#aa4614";
-    ctx.strokeRect(remove.x, remove.y, remove.width, remove.height);
-    ctx.fillStyle = "#d5803a";
+    ctx.strokeStyle = "#ab3f0a";
+    ctx.fillStyle = "#f08a34";
     ctx.fillRect(remove.x, remove.y, remove.width, remove.height);
+    ctx.strokeRect(remove.x, remove.y, remove.width, remove.height);
 
     ctx.strokeStyle = "#2356ba";
     ctx.fillStyle = "#2356ba";
-    ctx.globalAlpha = pulse * .2;
+    ctx.globalAlpha = pulse * .35;
     ctx.fillRect(add.x, add.y, add.width, add.height);
     ctx.globalAlpha = pulse;
     ctx.setLineDash([5 / scale, 3 / scale]);
