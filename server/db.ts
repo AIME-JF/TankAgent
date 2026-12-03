@@ -484,7 +484,11 @@ export class Store {
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // SQLite may have rolled back already. Preserve the original error.
+      }
       throw error;
     }
   }
