@@ -63,7 +63,12 @@ app.use("/api", (req, res, next) => {
   }
   next();
 });
-app.use("/api", express.json({ limit: "58kb" }));
+const parseStrategy = express.json({ limit: "160kb" });
+const parseApi = express.json({ limit: "58kb" });
+app.use("/api", (req, res, next) => {
+  const parse = req.method === "PUT" && /^\/tank\/?$/i.test(req.path) ? parseStrategy : parseApi;
+  parse(req, res, next);
+});
 const account = installAuth(app, store, origin, sendScores);
 const editing = new Set<number>();
 const healthySince = Date.now();
