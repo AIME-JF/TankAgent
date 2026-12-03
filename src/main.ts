@@ -1,7 +1,7 @@
 import "./styles.css";
 import {
   BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
-  type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type Score,
+  type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type KillEvent, type Score,
   type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
 } from "../shared/protocol.js";
 import { installAdminPanel } from "./admin.js";
@@ -30,6 +30,10 @@ const saveCode = byId<HTMLButtonElement>("save-code");
 const withdraw = byId<HTMLButtonElement>("withdraw");
 const authSubmit = byId<HTMLButtonElement>("auth-submit");
 const ranking = byId<HTMLTableSectionElement>("ranking");
+const killFeed = byId<HTMLOListElement>("kill-feed");
+const historyPanel = byId("strategy-history");
+const historyVersion = byId<HTMLSelectElement>("strategy-version");
+const loadHistory = byId<HTMLButtonElement>("load-strategy-version");
 
 let account: SessionAccount | null = null;
 let feishuEnabled = false;
@@ -50,6 +54,9 @@ let selectedTankId: number | undefined;
 let inspectedTankId: number | undefined;
 let strategyRequest = 0;
 let readingStrategies = false;
+let renderedKills = "";
+let loadingVersion = false;
+let historyRequest = 0;
 
 const STRATEGY_REFRESH_MS = 5_000;
 const STRATEGY_SAMPLE_MS = 3 * ROUND_MS;
@@ -165,11 +172,13 @@ function syncTankInspection() {
   const name = id === undefined ? "" : score?.username ?? (id === own ? account?.username : undefined) ?? `坦克 #${id}`;
   message("inspected-name", score?.tankName ? `${name}（${score.tankName}）` : name);
   for (const button of ranking.querySelectorAll<HTMLButtonElement>("button[data-tank-id]")) {
-    button.setAttribute("aria-pressed", String(Number(button.dataset.tankId) === id));
+    const selected = Number(button.dataset.tankId) === selectedTankId;
+    button.setAttribute("aria-pressed", String(selected));
+    button.closest("tr")?.classList.toggle("is-inspected", selected);
   }
+  view.setInspection(selectedTankId);
   if (inspectedTankId === id) return;
   inspectedTankId = id;
-  view.setInspection(id);
   paintDecision();
   strategyRequest++;
   readingStrategies = false;
@@ -180,7 +189,7 @@ function syncTankInspection() {
 }
 
 function inspectTank(id?: number) {
-  selectedTankId = id;
+  selectedTankId = selectedTankId === id ? undefined : id;
   syncTankInspection();
 }
 
@@ -261,7 +270,7 @@ function setScores(items: Score[]) {
     name.type = "button";
     name.dataset.tankId = String(item.id);
     name.setAttribute("aria-label", `查看 ${item.username} 的坦克决策`);
-    name.addEventListener("click", () => inspectTank(item.id));
+    row.addEventListener("click", () => inspectTank(item.id));
     const place = document.createElement("span");
     place.className = "score-place";
     place.textContent = String(index + 1).padStart(2, "0");
@@ -282,6 +291,38 @@ function setScores(items: Score[]) {
     }
   }
   paintAccount();
+  paintKills(latestFrame?.kills);
+}
+
+function paintKills(kills: KillEvent[] = []) {
+  const name = (id: number) => {
+    const score = scores.find(row => row.id === id);
+    return score && score.label !== "hidden" ? score.username : `坦克 #${id}`;
+  };
+  const rows = kills.map(([shot, attacker, victim, bounced]) => ({
+    shot, attacker: name(attacker), victim: attacker === victim ? "" : name(victim), bounced,
+  }));
+  const signature = JSON.stringify(rows);
+  if (renderedKills === signature) return;
+  renderedKills = signature;
+  killFeed.hidden = !rows.length;
+  killFeed.replaceChildren(...rows.map(({ attacker, victim, bounced }) => {
+    const row = document.createElement("li");
+    const marker = document.createElement("span");
+    marker.className = bounced ? "kill-feed-marker bounced" : "kill-feed-marker";
+    marker.textContent = victim ? (bounced ? "反弹击杀 →" : "→") : (bounced ? "反弹自毁" : "自毁");
+    const from = document.createElement("span");
+    from.className = "kill-feed-name";
+    from.textContent = attacker;
+    row.append(from, marker);
+    if (victim) {
+      const target = document.createElement("span");
+      target.className = "kill-feed-name";
+      target.textContent = victim;
+      row.append(target);
+    }
+    return row;
+  }));
 }
 
 function setMap(map: ArenaMap) {
@@ -316,6 +357,7 @@ function setFrame(frame: ArenaFrame) {
   terrain.hidden = !terrainText;
   if (terrain.textContent !== terrainText) terrain.textContent = terrainText;
   view.setFrame(frame);
+  paintKills(frame.kills);
   paintDecision();
 }
 
@@ -324,6 +366,7 @@ function connection(label: string, online: boolean) {
   const status = byId("connection");
   status.textContent = label;
   status.classList.toggle("online", online);
+  if (!online) paintKills();
   paintDecision();
 }
 
@@ -438,6 +481,56 @@ function updateCodeCount() {
   text("code-count", `${code.value.length.toLocaleString("zh-CN")} / ${MAX_CODE_LENGTH.toLocaleString("zh-CN")}`);
 }
 
+function syncHistoryButtons() {
+  loadHistory.disabled = !historyVersion.value || loadingVersion || saveCode.disabled;
+}
+
+async function refreshHistory() {
+  const user = account;
+  const turn = ++historyRequest;
+  historyPanel.hidden = !user || !ownTank;
+  historyVersion.disabled = true;
+  historyVersion.replaceChildren(new Option("正在读取版本…", ""));
+  syncHistoryButtons();
+  if (historyPanel.hidden) return;
+  try {
+    const { versions } = await request<{ versions: number[] }>("/api/tank/versions");
+    if (account !== user || turn !== historyRequest) return;
+    historyVersion.replaceChildren(new Option(versions.length ? "选择已存档版本" : "暂无可恢复版本", ""),
+      ...versions.map(version => new Option(`v${version}`, String(version))));
+    historyVersion.disabled = !versions.length;
+  } catch {
+    if (account === user && turn === historyRequest) historyVersion.replaceChildren(new Option("暂时无法读取版本", ""));
+  } finally { if (turn === historyRequest) syncHistoryButtons(); }
+}
+
+async function loadPreviousStrategy() {
+  const user = account;
+  const tank = ownTank;
+  const version = historyVersion.value;
+  const draft = code.value;
+  if (!user || !version || loadingVersion || saveCode.disabled) return;
+  if (draft !== editorBaseline?.code && !window.confirm("载入旧版将替换未保存的代码，继续载入？")) return;
+  loadingVersion = true;
+  syncHistoryButtons();
+  message("editor-error", "");
+  message("editor-status", "");
+  try {
+    const result = await request<{ code: string }>(`/api/tank/versions/${version}`);
+    if (account !== user || ownTank !== tank || !editor.open || code.value !== draft || saveCode.disabled) return;
+    code.value = result.code;
+    updateCodeCount();
+    code.focus({ preventScroll: true });
+    message("editor-status", tank?.code === result.code ? `已载入 v${version}，代码与当前策略一致。`
+      : `已载入 v${version}。保存后将作为新版本上场。`);
+  } catch (error) {
+    if (account === user && editor.open) message("editor-error", errorText(error));
+  } finally {
+    loadingVersion = false;
+    syncHistoryButtons();
+  }
+}
+
 function showEditor() {
   if (wideEditor.matches) editor.show();
   else editor.showModal();
@@ -467,6 +560,7 @@ async function openEditor() {
     message("editor-status", "");
     message("guide-status", "");
     showEditor();
+    void refreshHistory();
     code.focus({ preventScroll: true });
   } catch (error) { message("notice", errorText(error)); }
   finally { openingEditor = false; }
@@ -489,11 +583,10 @@ window.setInterval(() => void refreshDiagnostics(), DIAGNOSTICS_REFRESH_MS);
 document.addEventListener("visibilitychange", () => void refreshDiagnostics());
 
 authButton.addEventListener("click", () => { joinAfterLogin = false; openAuth(); });
-canvas.addEventListener("click", event => {
-  const id = view.pickTank(event.clientX, event.clientY);
-  if (id !== undefined) inspectTank(id);
-});
-byId("inspect-own").addEventListener("click", () => inspectTank());
+canvas.addEventListener("click", event => inspectTank(view.pickTank(event.clientX, event.clientY)));
+byId("inspect-own").addEventListener("click", () => inspectTank(account?.id));
+historyVersion.addEventListener("change", syncHistoryButtons);
+loadHistory.addEventListener("click", () => void loadPreviousStrategy());
 window.setInterval(() => void refreshStrategies(), STRATEGY_REFRESH_MS);
 join.addEventListener("click", openEditor);
 byId("sign-in-tab").addEventListener("click", () => chooseMode("login"));
@@ -668,6 +761,7 @@ async function editTank(method: "PUT" | "DELETE") {
   const draft = editorValues();
   saveCode.disabled = true;
   withdraw.disabled = true;
+  syncHistoryButtons();
   message("editor-error", "");
   message("editor-status", "");
   try {
@@ -677,10 +771,11 @@ async function editTank(method: "PUT" | "DELETE") {
     updateOwnTank(result);
     if (inspectedTankId === account?.id) void refreshStrategies(true);
     prepareEditor();
+    if (editor.open) void refreshHistory();
     const status = method === "PUT" ? "策略已保存，坦克正在参赛。" : "坦克已退场，历史战绩已保存。";
     message(editor.open ? "editor-status" : "notice", status);
   } catch (error) { if (account === user) message(editor.open ? "editor-error" : "notice", errorText(error)); }
-  finally { saveCode.disabled = false; withdraw.disabled = false; }
+  finally { saveCode.disabled = false; withdraw.disabled = false; syncHistoryButtons(); }
 }
 
 editorForm.addEventListener("submit", event => { event.preventDefault(); void editTank("PUT"); });

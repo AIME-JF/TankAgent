@@ -1,44 +1,44 @@
 import { frameTime, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, SHOT_EVENT,
-  type ArenaFrame, type ArenaMap, type Score, type TankFrame, type WallChangeNotice } from "../shared/protocol.js";
+  type ArenaFrame, type ArenaMap, type Point, type Score, type TankFrame, type WallChangeNotice } from "../shared/protocol.js";
 
 function mix(a: number, b: number, t: number) { return a + (b - a) * t; }
 
 type ShotPoint = [timeMs: number, x: number, y: number];
-interface ShotTrack { points: ShotPoint[]; ends: boolean }
+interface ShotTrack { ownerId: number; points: ShotPoint[]; ends: boolean }
 
 function shotTracks(previous: ArenaFrame, current: ArenaFrame) {
   const from = frameTime(previous);
   const to = frameTime(current);
   const tracks = new Map<number, ShotTrack>();
-  function add(id: number, time: number, x: number, y: number, ends = false) {
+  function add(id: number, ownerId: number, time: number, x: number, y: number, ends = false) {
     let track = tracks.get(id);
     if (!track) {
-      track = { points: [], ends: false };
+      track = { ownerId, points: [], ends: false };
       tracks.set(id, track);
     }
     if (track.points.at(-1)?.[0] === time) track.points.pop();
     track.points.push([time, x, y]);
     track.ends = ends;
   }
-  for (const [id, x, y] of previous.shots) add(id, from, x, y);
-  for (const [id, time, x, y, kind] of current.shotEvents ?? []) {
-    if (time >= from && time <= to) add(id, time, x, y, kind === SHOT_EVENT.end);
+  for (const [id, x, y, ownerId] of previous.shots) add(id, ownerId, from, x, y);
+  for (const [id, time, x, y, kind, ownerId] of current.shotEvents ?? []) {
+    if (time >= from && time <= to) add(id, ownerId, time, x, y, kind === SHOT_EVENT.end);
   }
   const active = new Set<number>();
-  for (const [id, x, y] of current.shots) {
+  for (const [id, x, y, ownerId] of current.shots) {
     active.add(id);
     const last = tracks.get(id)?.points.at(-1);
-    if (last?.[0] !== to) add(id, to, x, y);
+    if (last?.[0] !== to) add(id, ownerId, to, x, y);
   }
   for (const [id, track] of tracks) {
     if (track.ends || active.has(id)) continue;
     const [, x, y] = track.points.at(-1)!;
-    add(id, to, x, y, true);
+    add(id, track.ownerId, to, x, y, true);
   }
   return tracks;
 }
 
-function shotPosition({ points, ends }: ShotTrack, time: number) {
+function shotPosition({ points, ends }: ShotTrack, time: number): (Point & { tail?: Point }) | undefined {
   const first = points[0];
   const last = points[points.length - 1];
   if (time < first[0] || (ends && time >= last[0])) return;
@@ -47,7 +47,7 @@ function shotPosition({ points, ends }: ShotTrack, time: number) {
     if (time > to) continue;
     const [from, oldX, oldY] = points[index - 1];
     const t = (time - from) / (to - from);
-    return { x: mix(oldX, x, t), y: mix(oldY, y, t) };
+    return { x: mix(oldX, x, t), y: mix(oldY, y, t), tail: { x: oldX, y: oldY } };
   }
   return { x: last[1], y: last[2] };
 }
@@ -212,20 +212,14 @@ export class ArenaView {
       this.drawWallWarning(warning, scale, elapsed);
     }
     const progress = this.playbackMs ? Math.max(0, Math.min(1, (now - this.receivedAt) / this.playbackMs)) : 1;
-    const drawShot = (x: number, y: number) => {
-      ctx.beginPath();
-      ctx.fillStyle = colors.shot;
-      ctx.arc(x, y, 3.2, 0, Math.PI * 2);
-      ctx.fill();
-    };
-    if (frame && this.shotPaths && progress < 1) {
+    if (frame && this.shotPaths) {
       const time = mix(this.previousTime, frameTime(frame), progress);
       for (const track of this.shotPaths.values()) {
         const position = shotPosition(track, time);
-        if (position) drawShot(position.x, position.y);
+        if (position) this.drawShot(track.ownerId, position, scale, position.tail);
       }
     } else {
-      for (const [, x, y] of frame?.shots ?? []) drawShot(x, y);
+      for (const [, x, y, ownerId] of frame?.shots ?? []) this.drawShot(ownerId, { x, y }, scale);
     }
     for (const [id, x, y, angle, hp, respawnMs] of frame?.tanks ?? []) {
       const old = this.oldTanks.get(id);
@@ -238,6 +232,30 @@ export class ArenaView {
     }
     ctx.restore();
     if ((frame && progress < 1) || (animateWarning && sinceFrame < Math.min(warning.remainingMs, OBSERVER_INTERVAL_MS))) this.schedule();
+  }
+
+  private drawShot(ownerId: number, { x, y }: Point, scale: number, tail?: Point) {
+    const { ctx, colors } = this;
+    const color = this.byId.get(ownerId)?.color ?? colors.shot;
+    const distance = tail ? Math.hypot((x - tail.x) * scale, (y - tail.y) * scale) : 0;
+    if (tail && distance > 1) {
+      const span = Math.min(1, 12 / distance);
+      const tailX = mix(x, tail.x, span);
+      const tailY = mix(y, tail.y, span);
+      const gradient = ctx.createLinearGradient(tailX, tailY, x, y);
+      gradient.addColorStop(0, "transparent");
+      gradient.addColorStop(1, color);
+      ctx.strokeStyle = gradient;
+      ctx.lineWidth = 2.5 / scale;
+      ctx.beginPath();
+      ctx.moveTo(tailX, tailY);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.fillStyle = color;
+    ctx.arc(x, y, Math.max(3.2, 2 / scale), 0, Math.PI * 2);
+    ctx.fill();
   }
 
   private drawWallWarning({ remove, add, remainingMs }: WallChangeNotice, scale: number, elapsed: number) {
@@ -273,13 +291,22 @@ export class ArenaView {
     const barHeight = Math.max(3.4, 2.4 / scale);
     const barY = -23 - barHeight;
     if (id === this.inspectedId) {
-      ctx.strokeStyle = colors.ink;
-      ctx.lineWidth = 1.5 / scale;
-      ctx.setLineDash([3 / scale, 2 / scale]);
+      const radius = Math.max(24, 19 / scale);
+      const arm = Math.max(8, 7 / scale);
       ctx.beginPath();
-      ctx.arc(0, 0, 22, 0, Math.PI * 2);
+      for (const dx of [-1, 1]) {
+        for (const dy of [-1, 1]) {
+          ctx.moveTo(dx * radius, dy * (radius - arm));
+          ctx.lineTo(dx * radius, dy * radius);
+          ctx.lineTo(dx * (radius - arm), dy * radius);
+        }
+      }
+      ctx.strokeStyle = colors.paper;
+      ctx.lineWidth = 4.5 / scale;
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2 / scale;
+      ctx.stroke();
     }
     if (hp > 0) {
       if (id === this.personalId) {

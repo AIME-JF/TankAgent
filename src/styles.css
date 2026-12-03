@@ -152,6 +152,33 @@ h1, h2 { font-size: 1rem; line-height: 1.35; font-weight: 720; }
   background: var(--arena-outside);
 }
 canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.kill-feed {
+  position: absolute;
+  inset: 8px 8px auto auto;
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  max-width: min(75%, 330px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  pointer-events: none;
+  font-size: .75rem;
+  font-weight: 650;
+}
+.kill-feed li {
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+  max-width: 100%;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #10213beb;
+  color: #f7faff;
+}
+.kill-feed-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kill-feed-marker { flex: none; color: #c2d9fe; }
+.kill-feed-marker.bounced { color: #ffce83; }
 .board-foot {
   display: flex;
   align-items: center;
@@ -202,6 +229,9 @@ canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%
 .tank-color.offline { opacity: .36; }
 .score-username { font-weight: 680; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .your-score { background: var(--accent-soft); }
+.score-table tr[data-user-id] { cursor: pointer; }
+.score-table tr.is-inspected { background: #e3eeff; }
+.score-table tr.is-inspected > :first-child { box-shadow: inset 3px 0 var(--accent); }
 .score-foot { padding: 9px 13px; border-top: 1px solid var(--line); color: var(--muted); font-size: .8125rem; }
 .tank-inspector { padding: 10px 13px 12px; border-top: 1px solid var(--line); }
 .inspector-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -257,7 +287,7 @@ dialog::backdrop { background: #101b36a3; }
 .auth-switch button[aria-pressed="true"] { border-color: var(--line); color: var(--ink); background: var(--surface); font-weight: 700; }
 .auth-form, .password-field { display: grid; gap: 8px; }
 .auth-form label, .editor-label label { font-size: .875rem; font-weight: 700; }
-.auth-form input, .tank-settings input, .tank-settings select, .admin-tools input {
+.auth-form input, .tank-settings input, .tank-settings select, .strategy-history select, .admin-tools input {
   width: 100%; min-width: 0; min-height: 41px; padding: 8px 10px;
   border: 1px solid #c9d6e8; border-radius: 6px; color: var(--ink); background: var(--surface); font: inherit;
 }
@@ -284,6 +314,9 @@ dialog::backdrop { background: #101b36a3; }
 .editor-actions { justify-content: flex-end; flex-wrap: wrap; }
 .editor-shortcuts, .diagnostics, .editor-status { color: var(--muted); font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; }
 .editor-status { color: var(--live); }
+.strategy-history { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.strategy-history label { font-size: .875rem; font-weight: 680; }
+.strategy-history select { min-height: 34px; padding-block: 5px; font-size: .875rem; }
 .editor .diagnostics { border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; background: var(--surface-soft); }
 .diagnostics .diagnostic-issue { color: #923445; }
 .tank-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

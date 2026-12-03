@@ -61,6 +61,11 @@ export class Store {
         PRIMARY KEY (user_id, version, round)
       );
       CREATE INDEX IF NOT EXISTS strategy_rounds_round ON strategy_rounds(round);
+      CREATE TABLE IF NOT EXISTS strategy_sources (
+        user_id INTEGER NOT NULL REFERENCES tanks(user_id) ON DELETE CASCADE,
+        version INTEGER NOT NULL, code TEXT NOT NULL,
+        PRIMARY KEY (user_id, version)
+      );
     `);
     this.transaction(() => {
       const users = new Set(this.db.prepare("PRAGMA table_info(users)").all().map(row => row.name));
@@ -70,6 +75,10 @@ export class Store {
       if (!tanks.has("label")) this.db.exec("ALTER TABLE tanks ADD COLUMN label TEXT NOT NULL DEFAULT 'full'");
       if (!tanks.has("removed")) this.db.exec("ALTER TABLE tanks ADD COLUMN removed INTEGER NOT NULL DEFAULT 0");
       if (!tanks.has("strategy_version")) this.db.exec("ALTER TABLE tanks ADD COLUMN strategy_version INTEGER NOT NULL DEFAULT 1");
+      this.db.exec(`
+        INSERT OR IGNORE INTO strategy_sources (user_id, version, code)
+        SELECT user_id, strategy_version, code FROM tanks WHERE removed = 0 AND code <> ''
+      `);
     });
   }
 
@@ -190,6 +199,22 @@ export class Store {
     return { current: stats(tank.version), previous: tank.version > 1 ? stats(tank.version - 1) : null };
   }
 
+  previousStrategyVersions(id: number) {
+    const rows = this.db.prepare(`
+      SELECT s.version FROM strategy_sources s JOIN tanks t ON t.user_id = s.user_id
+      WHERE t.user_id = ? AND t.removed = 0 AND s.version < t.strategy_version ORDER BY s.version DESC
+    `).all(id) as { version: number }[];
+    return rows.map(row => row.version);
+  }
+
+  previousStrategyCode(id: number, version: number) {
+    const row = this.db.prepare(`
+      SELECT s.code FROM strategy_sources s JOIN tanks t ON t.user_id = s.user_id
+      WHERE t.user_id = ? AND t.removed = 0 AND s.version = ? AND s.version < t.strategy_version
+    `).get(id, version) as { code: string } | undefined;
+    return row?.code;
+  }
+
   arenaState() {
     const row = this.db.prepare("SELECT snapshot FROM arena_state WHERE id = 1").get() as { snapshot: string } | undefined;
     return row ? JSON.parse(row.snapshot) as PersistedArena : undefined;
@@ -208,13 +233,16 @@ export class Store {
         strategy_version = tanks.strategy_version + (tanks.code <> excluded.code)
       RETURNING strategy_version AS version
     `).get(id, tank.code, tank.tankName, tank.label) as { version: number };
+    this.db.prepare("INSERT OR IGNORE INTO strategy_sources (user_id, version, code) VALUES (?, ?, ?)").run(id, saved.version, tank.code);
     return saved.version;
   }
 
   detachTank(id: number, remove: boolean) {
     const statement = remove ? "UPDATE tanks SET active = 0, removed = 1, code = '', tank_name = '', label = 'full' WHERE user_id = ?"
       : "UPDATE tanks SET active = 0 WHERE user_id = ?";
-    return this.db.prepare(statement).run(id).changes > 0;
+    const changed = this.db.prepare(statement).run(id).changes > 0;
+    if (changed && remove) this.db.prepare("DELETE FROM strategy_sources WHERE user_id = ?").run(id);
+    return changed;
   }
 
   deletePlayer(id: number) {

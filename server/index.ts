@@ -103,6 +103,19 @@ app.get("/api/tank/diagnostics", (req, res) => {
   if (!user) { res.status(401).json({ error: "请先登录。" }); return; }
   res.json({ diagnostics: bots.diagnostics(programs.get(user.id), arena.round) });
 });
+app.get("/api/tank/versions", (req, res) => {
+  const user = account(req);
+  if (!user) { res.status(401).json({ error: "请先登录。" }); return; }
+  res.json({ versions: store.previousStrategyVersions(user.id) });
+});
+app.get("/api/tank/versions/:version", (req, res) => {
+  const user = account(req);
+  if (!user) { res.status(401).json({ error: "请先登录。" }); return; }
+  const version = positiveInteger(req.params.version);
+  const code = version === undefined ? undefined : store.previousStrategyCode(user.id, version);
+  if (code === undefined) { res.status(404).json({ error: "这个策略版本暂无可恢复的源码。" }); return; }
+  res.json({ code });
+});
 app.put("/api/tank", async (req, res) => {
   const user = account(req);
   if (!user) { res.status(401).json({ error: "请先登录。" }); return; }

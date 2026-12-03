@@ -1,6 +1,6 @@
 import {
   DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, encodeDecision, IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
-  type Action, type ArenaFrame, type ArenaMap, type BotWorld, type Point, type ShotEvent, type ShotEventKind,
+  type Action, type ArenaFrame, type ArenaMap, type BotWorld, type KillEvent, type Point, type ShotEvent, type ShotEventKind,
 } from "../shared/protocol.js";
 import { applyWallShift, circleContact, CONTACT_EPSILON, includeContact, initialMap, mapContact, needsTerrainUpdate,
   obstructed, planWallShift, updateRoundTerrain, type TerrainOccupant, type WallShift } from "./map.js";
@@ -10,6 +10,8 @@ const { moveSpeed, turnSpeed, shotSpeed, shotRadius, reloadMs, shotAgeMs, shotBo
 const TAU = 2 * Math.PI;
 const CONTACT_CLEARANCE = 1e-5;
 const SHOT_EVENT_WINDOW_MS = OBSERVER_INTERVAL_MS * 3;
+const KILL_FEED_MS = 5_000;
+const KILL_FEED_LIMIT = 4;
 const DUEL_SAFE_DISTANCE = DUEL_MOVEMENT_RADIUS * 3;
 const DUEL_SAMPLE_MS = 200;
 const DUEL_STATIONARY_SPAN = 14;
@@ -133,6 +135,7 @@ export class Arena {
   private duel?: DuelWatch;
   private repositionedAtMs?: number;
   private pendingWallShift?: ScheduledWallShift;
+  private readonly recentKills: { event: KillEvent; expiresAt: number }[] = [];
   map: ArenaMap;
 
   constructor(saved?: PersistedArena) {
@@ -194,6 +197,8 @@ export class Arena {
 
   frame(sinceMs?: number): ArenaFrame {
     const shotEvents = sinceMs === undefined ? [] : this.shotEvents.filter(event => event[1] >= sinceMs);
+    const now = performance.now();
+    const kills = this.recentKills.filter(kill => kill.expiresAt > now).map(kill => kill.event);
     return {
       type: "frame", round: this.round, elapsedMs: this.elapsedMs % ROUND_MS, entrants: this.entrants, running: this.running,
       tanks: Array.from(this.tanks.values(), tank => {
@@ -203,9 +208,10 @@ export class Arena {
         if (action) frame.push(encodeDecision(action, tank.reloadMs > 0));
         return frame;
       }),
-      shots: this.shots.map(s => [s.id, Math.round(s.x), Math.round(s.y)]),
+      shots: this.shots.map(s => [s.id, Math.round(s.x), Math.round(s.y), s.ownerId]),
       wallChange: this.wallChange(),
       ...(shotEvents.length ? { shotEvents } : {}),
+      ...(kills.length ? { kills } : {}),
       ...(this.repositionedAtMs === undefined ? {} : { repositionedAtMs: this.repositionedAtMs }),
     };
   }
@@ -213,8 +219,10 @@ export class Arena {
   botWorld(): BotWorld {
     return {
       map: this.map,
-      tanks: [...this.tanks.values()].filter(tank => tank.hp > 0).map(({ id, x, y, angle, hp }) => ({ id, x, y, angle, hp })),
-      shots: this.shots.map(s => ({ x: s.x, y: s.y, angle: Math.atan2(s.vy, s.vx), ownerId: s.ownerId })),
+      tanks: [...this.tanks.values()].filter(tank => tank.hp > 0)
+        .map(({ id, x, y, angle, hp, reloadMs }) => ({ id, x, y, angle, hp, reloadMs })),
+      shots: this.shots.map(s => ({ x: s.x, y: s.y, angle: Math.atan2(s.vy, s.vx), ownerId: s.ownerId,
+        id: s.id, bouncesLeft: shotBounces - s.bounces })),
       wallChange: this.wallChange(),
     };
   }
@@ -429,7 +437,7 @@ export class Arena {
   }
 
   private recordShot(shot: Shot, timeMs: number, kind: ShotEventKind) {
-    this.shotEvents.push([shot.id, roundPosition(timeMs), roundPosition(shot.x), roundPosition(shot.y), kind]);
+    this.shotEvents.push([shot.id, roundPosition(timeMs), roundPosition(shot.x), roundPosition(shot.y), kind, shot.ownerId]);
   }
 
   private endShot(shot: Shot, timeMs: number) {
@@ -482,6 +490,9 @@ export class Arena {
         if (--firstTank.hp === 0) {
           victims.push(firstTank.id);
           if (firstTank.id !== shot.ownerId) credited.push({ id: shot.ownerId, version: shot.strategyVersion });
+          this.recentKills.unshift({ event: [shot.id, shot.ownerId, firstTank.id, shot.bounces > 0],
+            expiresAt: performance.now() + KILL_FEED_MS });
+          if (this.recentKills.length > KILL_FEED_LIMIT) this.recentKills.length = KILL_FEED_LIMIT;
           firstTank.respawnMs = RESPAWN_MS;
           this.moves.delete(firstTank.id);
         }

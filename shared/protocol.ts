@@ -41,10 +41,11 @@ export function decodeDecision(decision: number): Action & { cooling: boolean } 
 }
 
 export interface BotTank extends Point { id: number; angle: number; hp: number }
-export interface BotShot extends Point { angle: number; ownerId: number }
-export interface BotWorld { map: ArenaMap; tanks: BotTank[]; shots: BotShot[]; wallChange?: WallChangeNotice }
+export interface BotSelf extends BotTank { reloadMs: number }
+export interface BotShot extends Point { angle: number; ownerId: number; id: number; bouncesLeft: number }
+export interface BotWorld { map: ArenaMap; tanks: BotSelf[]; shots: BotShot[]; wallChange?: WallChangeNotice }
 export interface BotState {
-  self: BotTank;
+  self: BotSelf;
   enemies: BotTank[];
   bullets: BotShot[];
   map: ArenaMap;
@@ -97,10 +98,11 @@ export interface Score extends Account {
 }
 
 export type TankFrame = [id: number, x: number, y: number, angle: number, hp: number, respawnMs: number, decision?: number];
-export type ShotFrame = [id: number, x: number, y: number];
+export type ShotFrame = [id: number, x: number, y: number, ownerId: number];
 export const SHOT_EVENT = { launch: 0, bounce: 1, end: 2 } as const;
 export type ShotEventKind = typeof SHOT_EVENT[keyof typeof SHOT_EVENT];
-export type ShotEvent = [id: number, timeMs: number, x: number, y: number, kind: ShotEventKind];
+export type ShotEvent = [id: number, timeMs: number, x: number, y: number, kind: ShotEventKind, ownerId: number];
+export type KillEvent = [shotId: number, attackerId: number, victimId: number, viaBounce: boolean];
 export interface ArenaFrame {
   type: "frame";
   round: number;
@@ -110,6 +112,7 @@ export interface ArenaFrame {
   tanks: TankFrame[];
   shots: ShotFrame[];
   shotEvents?: ShotEvent[];
+  kills?: KillEvent[];
   repositionedAtMs?: number;
   wallChange?: WallChangeNotice;
 }

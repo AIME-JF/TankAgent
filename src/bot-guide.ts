@@ -153,13 +153,14 @@ export function guide(maxTanks: number): GuideSection[] {
         `坦克初始有 ${p.hitPoints} 点生命，每次中弹扣 1 点，击毁后 ${RESPAWN_MS / 1000} 秒复活并回满血。复活计时在比赛暂停时也会继续。重生点会尽量远离其他活坦克和弹道，初始朝向地图中心。`,
         `双车对战时，赛场用连续 ${DUEL_STALEMATE_MS / 1000} 秒的轨迹判断僵局。如果双方都困在小范围，或一台几乎不动、另一台在附近反复绕行，赛场会重排位置并清空在途炮弹。持续接近、受伤或在无遮挡的情况下有炮弹擦近对手会延后重排。血量与计时保留，重排不计击杀。`,
         "最后一发击毁其他坦克的炮弹为发射者记 1 次击杀。反弹自毁不计分。总击杀包含本场，场均击杀 = 已结算场次击杀数 ÷ 参与的已结算场数。中途入场也可计入该场。",
+        "编辑器可载入已经存档的历史策略。保存与当前不同的旧代码会生成新的策略版本，战绩仍按各自的版本记录。",
       ],
     },
     {
       title: "状态与动作",
       lines: [
-        "state = { self, enemies, bullets, map, wallChange? }。self 是自己的活坦克，enemies 是其他活坦克组成的数组，可能为空。坦克对象为 { id, x, y, angle, hp }，不提供对手速度、冷却、上一条指令或复活倒计时。",
-        "bullets 是所有在飞行的炮弹数组，包括自己的炮弹。对象为 { x, y, angle, ownerId }，ownerId 与对应坦克 id 相同。坐标是瞬时值，angle 是当前速度方向，反弹后会更新。不提供炮弹 ID、已反弹次数或剩余寿命。",
+        "state = { self, enemies, bullets, map, wallChange? }。self 为 { id, x, y, angle, hp, reloadMs }，reloadMs 是剩余装填毫秒数，0 表示可以尝试开火。enemies 可能为空，每个对手仍为 { id, x, y, angle, hp }。",
+        "bullets 包含所有在飞行的炮弹，包括自己的炮弹。每颗为 { x, y, angle, ownerId, id, bouncesLeft }，id 在该炮弹的整个飞行过程中保持不变，ownerId 是发射者的坦克 ID。angle 是当前速度方向，反弹后会更新。bouncesLeft 是剩余可反弹次数，0 表示下次触墙时炮弹消失。字段扩展保留了旧策略所用的所有字段。",
         "map 为 { width, height, stage, revision, walls }。stage 是地图档位，revision 是当前地形版本。墙体为 { x, y, width, height } 的轴对齐矩形，x、y 是左上角。世界原点位于地图左上角，x 向右、y 向下。角度使用弧度，0 朝右，π/2 朝下，正角度顺时针。",
         "换墙预告期间，wallChange 为 { remove, add, remainingMs }。remove 和 add 是将撤下、将出现的墙位，remainingMs 是预告剩余的有效对战毫秒数。实际碰撞使用 map.walls。",
         "始终返回 { move, turn, fire }。move 只取 -1（后退）、0（停）、1（前进）；turn 只取 -1（逆时针转）、0（不转）、1（顺时针转）；fire 必须是布尔值。可以在同一动作中移动、转向和请求开火。",

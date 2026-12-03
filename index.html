@@ -37,6 +37,7 @@
           </div>
           <div class="canvas-zone">
             <canvas id="arena" aria-label="俯视迷宫中的坦克，点击坦克可查看决策"></canvas>
+            <ol id="kill-feed" class="kill-feed" aria-label="最近击杀" hidden></ol>
           </div>
           <div class="board-foot">
             <span class="board-mode">自由混战</span>
@@ -99,6 +100,11 @@
             <textarea id="code" name="code" spellcheck="false" autocapitalize="off" rows="13" required aria-describedby="editor-shortcuts"></textarea>
             <p id="editor-shortcuts" class="editor-shortcuts">Tab 缩进 · Shift+Tab 取消缩进 · Esc 移出编辑区 · Ctrl/⌘+S 保存</p>
             <div id="editor-diagnostics" class="diagnostics" aria-label="我的策略运行诊断" hidden><p id="editor-diagnostics-summary"></p><p id="editor-diagnostics-issue" class="diagnostic-issue" hidden></p></div>
+            <div id="strategy-history" class="strategy-history" hidden>
+              <label for="strategy-version">历史策略</label>
+              <select id="strategy-version" disabled><option value="">暂无可恢复版本</option></select>
+              <button id="load-strategy-version" class="button button-small" type="button" disabled>载入旧版</button>
+            </div>
             <p class="form-error" id="editor-error" role="alert" hidden></p>
             <p id="editor-status" class="editor-status" role="status" hidden></p>
             <div class="editor-actions"><button id="withdraw" class="button" type="button" hidden>让坦克退场</button><button id="save-code" class="button button-primary" type="submit">提交算法并入场</button></div>

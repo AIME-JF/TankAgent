@@ -97,7 +97,7 @@ function compile(code: string): Instance {
 function validate(code: string) {
   const instance = compile(code);
   try {
-    const self = { id: 1, x: 80, y: 80, angle: 0, hp: 2 };
+    const self = { id: 1, x: 80, y: 80, angle: 0, hp: 2, reloadMs: 0 };
     const other = { id: 2, x: 120, y: 180, angle: 0.5, hp: 2 };
     for (const enemies of [[], [other]]) {
       const { issue } = instance.run({ self, enemies, bullets: [], map: initialMap() }, BOT_LIMITS.validationMs);
@@ -121,6 +121,7 @@ process.on("message", (raw: BotRequest) => {
       }
       response.actions = [];
       response.readings = [];
+      const visibleTanks = raw.world.tanks.map(({ reloadMs: _reloadMs, ...tank }) => tank);
       for (const { id, code } of raw.programs) {
         const self = raw.world.tanks.find(tank => tank.id === id);
         if (!self) continue;
@@ -132,7 +133,7 @@ process.on("message", (raw: BotRequest) => {
             instance = compile(code);
             instances.set(id, instance);
           }
-          const { action, elapsedMs, issue } = instance.run({ self, enemies: raw.world.tanks.filter(tank => tank.id !== id),
+          const { action, elapsedMs, issue } = instance.run({ self, enemies: visibleTanks.filter(tank => tank.id !== id),
             bullets: raw.world.shots, map: raw.world.map, wallChange: raw.world.wallChange }, BOT_LIMITS.decisionMs);
           if (action) response.actions.push([id, action]);
           response.readings.push([id, elapsedMs, issue]);
