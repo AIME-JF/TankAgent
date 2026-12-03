@@ -40,7 +40,7 @@ interface Shot extends Point {
   bounces: number;
 }
 
-export interface KillCredit { id: number; version?: number }
+export interface KillCredit { id: number; victimId: number; version?: number }
 
 interface DuelWatch {
   localSinceMs: number;
@@ -68,6 +68,7 @@ export interface PersistedArena {
   shots: Shot[];
   nextShotId: number;
   hasFullRoundStats?: boolean;
+  hasFullEloStats?: boolean;
   terrainPopulation?: TerrainPopulation;
   pendingWallShift?: ScheduledWallShift;
   beacon?: Beacon;
@@ -146,6 +147,7 @@ export class Arena {
   private repositionedAtMs?: number;
   private pendingWallShift?: ScheduledWallShift;
   private hasFullRoundStats: boolean;
+  private hasFullEloStats: boolean;
   private terrainPopulation: TerrainPopulation;
   private beacon?: Beacon;
   private beaconPickup?: { benefit: BeaconBenefit; expiresAt: number };
@@ -156,6 +158,7 @@ export class Arena {
     this.map = saved ? { ...saved.map, stage: saved.map.stage ?? saved.map.revision } : initialMap();
     this.elapsedMs = saved?.elapsedMs ?? 0;
     this.hasFullRoundStats = saved?.hasFullRoundStats ?? this.elapsedMs % ROUND_MS === 0;
+    this.hasFullEloStats = saved?.hasFullEloStats ?? this.elapsedMs % ROUND_MS === 0;
     this.nextShotId = saved?.nextShotId ?? 1;
     this.shots = saved?.shots ?? [];
     const pending = saved?.pendingWallShift;
@@ -208,7 +211,7 @@ export class Arena {
   save(): PersistedArena {
     return { map: this.map, elapsedMs: this.elapsedMs, tanks: [...this.tanks.values()], shots: this.shots,
       nextShotId: this.nextShotId, pendingWallShift: this.pendingWallShift, hasFullRoundStats: this.hasFullRoundStats,
-      terrainPopulation: this.terrainPopulation, beacon: this.beacon };
+      hasFullEloStats: this.hasFullEloStats, terrainPopulation: this.terrainPopulation, beacon: this.beacon };
   }
 
   private wallChange() {
@@ -284,14 +287,16 @@ export class Arena {
     }
     const closed = this.round !== playingRound;
     const hasFullRoundStats = this.hasFullRoundStats;
+    const hasFullEloStats = this.hasFullEloStats;
     if (closed) {
       this.hasFullRoundStats = true;
+      this.hasFullEloStats = true;
       beaconChanged ||= !!this.beacon;
       this.beacon = undefined;
     }
     const terrainChange = this.advanceTerrain(before, closed);
     const mapChanged = terrainChange === "map";
-    return { playingRound, participants, closed, hasFullRoundStats, mapChanged, beaconChanged,
+    return { playingRound, participants, closed, hasFullRoundStats, hasFullEloStats, mapChanged, beaconChanged,
       wallWarningChanged: terrainChange === "warning", victims, credited, repositioned };
   }
 
@@ -607,7 +612,7 @@ export class Arena {
       if (hitsTank && firstTank) {
         if (--firstTank.hp === 0) {
           victims.push(firstTank.id);
-          if (firstTank.id !== shot.ownerId) credited.push({ id: shot.ownerId, version: shot.strategyVersion });
+          if (firstTank.id !== shot.ownerId) credited.push({ id: shot.ownerId, victimId: firstTank.id, version: shot.strategyVersion });
           this.recentKills.unshift({ event: [shot.id, shot.ownerId, firstTank.id, shot.bounces > 0],
             expiresAt: performance.now() + KILL_FEED_MS });
           if (this.recentKills.length > KILL_FEED_LIMIT) this.recentKills.length = KILL_FEED_LIMIT;

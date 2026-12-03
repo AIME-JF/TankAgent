@@ -114,7 +114,7 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
       row.insertCell().textContent = String(round.kills);
       action(row.insertCell(), "清除战绩", () => {
         void mutate(`/api/admin/rounds/${round.round}`, "DELETE",
-          `清除第 ${round.round} 场的战绩？累计榜、近期榜和策略版本统计都会扣除该场数据。`, `已清除第 ${round.round} 场战绩。`);
+          `清除第 ${round.round} 场的战绩？该场数据将从各榜单和策略版本统计移除，后续 Elo 将按剩余场次重算。`, `已清除第 ${round.round} 场战绩。`);
       }, true);
     }
   }
@@ -187,7 +187,7 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
   reset.addEventListener("click", () => {
     if (currentAccount()?.role !== "owner") return;
     void mutate("/api/admin/arena/reset", "POST",
-      "重置整个赛局？历史和当前场的战绩将永久清除，排行榜归零，比赛从第 1 场开始，在场坦克重新出生。账号、坦克策略和管理权限会保留。",
+      "重置整个赛局？历史和当前场的战绩将永久清除，累计榜和近期榜清空，Elo 恢复初始分，比赛从第 1 场开始。账号、坦克策略和管理权限会保留。",
       "赛局已重置，现从第 1 场开始。", { confirm: true });
   });
   byId<HTMLFormElement>("admin-search-form").addEventListener("submit", event => {

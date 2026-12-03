@@ -1,5 +1,5 @@
 import {
-  BEACON_RULES, BOT_LIMITS, DECISION_INTERVAL_MS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, MAP_RULES, MAX_CODE_LENGTH,
+  BEACON_RULES, BOT_LIMITS, DECISION_INTERVAL_MS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, ELO_RULES, MAP_RULES, MAX_CODE_LENGTH,
   MAX_DECISION_BATCH_MS, MIN_ROUND_PARTICIPATION_MS, PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
 } from "../shared/protocol.js";
 
@@ -154,6 +154,7 @@ export function guide(maxTanks: number): GuideSection[] {
         `双车对战时，赛场用连续 ${DUEL_STALEMATE_MS / 1000} 秒的轨迹判断僵局。如果双方都困在小范围，或一台几乎不动、另一台在附近反复绕行，赛场会重排位置并清空在途炮弹。持续接近、受伤或在无遮挡的情况下有炮弹擦近对手会延后重排。血量与计时保留，重排不计击杀。`,
         `最后一发击毁其他坦克的炮弹为发射者记 1 次击杀。反弹自毁记一次阵亡，击杀不加分。单场累计在场满 ${MIN_ROUND_PARTICIPATION_MS / 1000} 秒的已结算对局才算有效，计时暂停期间不累计。短场的击杀仍计入总击杀，场均使用有效场次及这些场次的击杀。`,
         `近期榜统计每人最近 ${RECENT_ROUND_LIMIT} 场有完整数据的有效对局。K/D = 总击杀 ÷ max(1, 总阵亡)。单场归一占比 = 你的击杀 ÷ 全体有效参赛者击杀 × 有效参赛人数，100% 为均分基准。至少两名有效参赛者且他们合计有击杀时才计算该场占比，再对可计算的场次等权平均。版本对比仍按各版本实战时长统计。`,
+        `Elo 为独立试运行榜，初始 ${ELO_RULES.initialRating} 分，下限 ${ELO_RULES.minimumRating} 分。仅完整记录且至少发生一次达标坦克之间击杀的场次计分。在有效参赛者之间按当场净战绩两两比较，净战绩 = 有效击杀 − ${ELO_RULES.deathPenaltyPercent / 100} × 有效阵亡，预计胜率使用 ${ELO_RULES.scale} 分尺度，K = ${ELO_RULES.k}，单场分差除以对手人数。反弹自毁记阵亡，单独发生时无法触发计分。`,
         "编辑器可载入已经存档的历史策略。保存与当前不同的旧代码会生成新的策略版本，战绩仍按各自的版本记录。",
       ],
     },

@@ -83,15 +83,18 @@ function broadcast(message: ServerMessage, target?: WebSocket) {
   if (target || sockets.clients.size) sendData(JSON.stringify(message), target);
 }
 
-function sendScores(includeRecent = true) {
+function sendScores(includeSettled = true) {
   if (!sockets.clients.size) return;
   broadcast({ type: "scores", scores: store.leaderboard() });
-  if (includeRecent) broadcast({ type: "recent-scores", scores: store.recentLeaderboard() });
+  if (includeSettled) {
+    broadcast({ type: "recent-scores", scores: store.recentLeaderboard() });
+    broadcast({ type: "elo-scores", scores: store.eloLeaderboard() });
+  }
 }
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, uptimeSeconds: Math.floor((Date.now() - healthySince) / 1000) }));
 app.get("/api/arena", (_req, res) => res.json({ map: arena.map, frame: arena.frame(), scores: store.leaderboard(),
-  recentScores: store.recentLeaderboard(), maxTanks }));
+  recentScores: store.recentLeaderboard(), eloScores: store.eloLeaderboard(), maxTanks }));
 app.get("/api/arena/tanks/:id/strategies", (req, res) => {
   const id = positiveInteger(req.params.id);
   const comparison = id === undefined ? null : store.strategyComparison(id);
@@ -299,6 +302,7 @@ server.on("upgrade", (request, socket, head) => {
     broadcast({ type: "map", map: arena.map }, ws);
     broadcast({ type: "scores", scores: store.leaderboard() }, ws);
     broadcast({ type: "recent-scores", scores: store.recentLeaderboard() }, ws);
+    broadcast({ type: "elo-scores", scores: store.eloLeaderboard() }, ws);
     broadcast(arena.frame(), ws);
   });
 });

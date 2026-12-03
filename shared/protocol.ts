@@ -1,6 +1,7 @@
 export const ROUND_MS = 120_000;
 export const MIN_ROUND_PARTICIPATION_MS = 60_000;
 export const RECENT_ROUND_LIMIT = 10;
+export const ELO_RULES = { initialRating: 1200, minimumRating: 800, k: 24, scale: 400, deathPenaltyPercent: 35 } as const;
 export const RESPAWN_MS = 3_000;
 export const OBSERVER_INTERVAL_MS = 200;
 export const MAX_CODE_LENGTH = 12_000;
@@ -93,21 +94,23 @@ export interface AdminPlayer extends SessionAccount {
 export interface RoundResult { round: number; participants: number; kills: number }
 export interface StrategyStats { version: number; playedMs: number; kills: number }
 export interface StrategyComparison { current: StrategyStats; previous: StrategyStats | null }
-export interface Score extends Account {
+interface ScoreIdentity extends Account {
   active: boolean;
   tankName: string | null;
+  rounds: number;
+}
+export interface Score extends ScoreIdentity {
   label: TankLabel;
   totalKills: number;
   roundKills: number;
-  rounds: number;
   finishedKills: number;
 }
-export interface RecentScore extends Account {
-  active: boolean;
-  tankName: string | null;
-  rounds: number;
+export interface RecentScore extends ScoreIdentity {
   kd: number;
   killShare: number | null;
+}
+export interface EloScore extends ScoreIdentity {
+  rating: number;
 }
 
 export type TankFrame = [id: number, x: number, y: number, angle: number, hp: number, respawnMs: number, decision?: number];
@@ -136,4 +139,5 @@ export function frameTime(frame: ArenaFrame) { return (frame.round - 1) * ROUND_
 
 export type ServerMessage = ArenaFrame | { type: "map"; map: ArenaMap }
   | { type: "scores"; scores: Score[] } | { type: "recent-scores"; scores: RecentScore[] }
+  | { type: "elo-scores"; scores: EloScore[] }
   | { type: "player-deleted" } | { type: "arena-reset" };

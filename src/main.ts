@@ -1,8 +1,8 @@
 import "./styles.css";
 import {
-  BEACON_RULES, BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH,
+  BEACON_RULES, BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, ELO_RULES, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH,
   PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
-  type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type KillEvent, type RecentScore, type Score,
+  type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type EloScore, type KillEvent, type RecentScore, type Score,
   type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
 } from "../shared/protocol.js";
 import { installAdminPanel } from "./admin.js";
@@ -44,7 +44,9 @@ let ownTank: TankDetails["tank"] = null;
 let ownScore: Score | null = null;
 let scores: Score[] = [];
 let recentScores: RecentScore[] = [];
-let showingRecent = false;
+let eloScores: EloScore[] = [];
+type RankingView = "lifetime" | "recent" | "elo";
+let rankingView: RankingView = "lifetime";
 let joinAfterLogin = false;
 let guidePrompt = "";
 let openingEditor = false;
@@ -66,6 +68,11 @@ let historyRequest = 0;
 const STRATEGY_REFRESH_MS = 5_000;
 const STRATEGY_SAMPLE_MS = 3 * ROUND_MS;
 const DIAGNOSTICS_REFRESH_MS = 3_000;
+const rankingNotes: Record<RankingView, { columns: number; empty: string; note: string }> = {
+  lifetime: { columns: 5, empty: "还没有参赛坦克", note: "场均按已结算的参赛场次计算" },
+  recent: { columns: 4, empty: "暂无完整结算的有效对局", note: `近 ${RECENT_ROUND_LIMIT} 场有效对局 · 100% 为同场均分` },
+  elo: { columns: 4, empty: "等待首场有效交战结算", note: `试运行 · 初始 ${ELO_RULES.initialRating} 分 · 在场优先` },
+};
 
 code.maxLength = MAX_CODE_LENGTH;
 tankName.maxLength = MAX_TANK_NAME_LENGTH;
@@ -176,7 +183,8 @@ function syncTankInspection() {
   const own = account && (ownTank || scores.some(score => score.id === account?.id)) ? account.id : undefined;
   const id = selectedTankId ?? own;
   byId("inspect-own").hidden = own === undefined || id === own;
-  const score = scores.find(score => score.id === id) ?? recentScores.find(score => score.id === id) ?? (id === own ? ownScore : null);
+  const score = scores.find(score => score.id === id) ?? recentScores.find(score => score.id === id) ??
+    eloScores.find(score => score.id === id) ?? (id === own ? ownScore : null);
   const name = id === undefined ? "" : score?.username ?? (id === own ? account?.username : undefined) ?? `坦克 #${id}`;
   message("inspected-name", score?.tankName ? `${name}（${score.tankName}）` : name);
   for (const button of ranking.querySelectorAll<HTMLButtonElement>("button[data-tank-id]")) {
@@ -259,39 +267,46 @@ function paintAccount() {
 function setScores(items: Score[]) {
   scores = items;
   view.setScores(items);
-  if (!showingRecent) paintRanking();
+  if (rankingView === "lifetime") paintRanking();
   paintAccount();
   paintKills(latestFrame?.kills);
 }
 
 function setRecentScores(items: RecentScore[]) {
   recentScores = items;
-  if (!showingRecent) return;
+  if (rankingView !== "recent") return;
   paintRanking();
   syncTankInspection();
 }
 
-function showRanking(recent: boolean) {
-  showingRecent = recent;
-  byId("lifetime-ranking").setAttribute("aria-pressed", String(!recent));
-  byId("recent-ranking").setAttribute("aria-pressed", String(recent));
-  byId("lifetime-columns").hidden = recent;
-  byId("recent-columns").hidden = !recent;
-  text("score-foot", recent ? `近 ${RECENT_ROUND_LIMIT} 场有效对局 · 100% 为同场均分` : "场均按已结算的参赛场次计算");
+function setEloScores(items: EloScore[]) {
+  eloScores = items;
+  if (rankingView !== "elo") return;
+  paintRanking();
+  syncTankInspection();
+}
+
+function showRanking(current: RankingView) {
+  rankingView = current;
+  for (const mode of ["lifetime", "recent", "elo"] as const) {
+    byId(`${mode}-ranking`).setAttribute("aria-pressed", String(mode === current));
+    byId(`${mode}-columns`).hidden = mode !== current;
+  }
+  text("score-foot", rankingNotes[current].note);
   paintRanking();
   syncTankInspection();
 }
 
 function paintRanking() {
-  const items = showingRecent ? recentScores : scores;
+  const items = { lifetime: scores, recent: recentScores, elo: eloScores }[rankingView];
   const focused = document.activeElement;
   const focusedTank = focused instanceof HTMLButtonElement && ranking.contains(focused) ? focused.dataset.tankId : undefined;
   ranking.replaceChildren();
   if (!items.length) {
     const cell = ranking.insertRow().insertCell();
-    cell.colSpan = showingRecent ? 4 : 5;
+    cell.colSpan = rankingNotes[rankingView].columns;
     cell.className = "no-scores";
-    cell.textContent = showingRecent ? "暂无完整结算的有效对局" : "还没有参赛坦克";
+    cell.textContent = rankingNotes[rankingView].empty;
   }
   for (const [index, item] of items.entries()) {
     const row = ranking.insertRow();
@@ -319,8 +334,8 @@ function paintRanking() {
     name.append(place, swatch, usernameLabel);
     identity.append(name);
     if (name.dataset.tankId === focusedTank) name.focus({ preventScroll: true });
-    const values = "kd" in item
-      ? [item.kd.toFixed(2), item.killShare === null ? "—" : `${Math.round(item.killShare * 100)}%`, item.rounds]
+    const values = "rating" in item ? [Math.round(item.rating), item.rounds, item.active ? "在场" : "休战"]
+      : "kd" in item ? [item.kd.toFixed(2), item.killShare === null ? "—" : `${Math.round(item.killShare * 100)}%`, item.rounds]
       : [item.totalKills, item.roundKills, item.rounds, average(item)];
     for (const amount of values) {
       row.insertCell().textContent = String(amount);
@@ -430,6 +445,7 @@ function connect() {
     if (state.type === "frame") setFrame(state);
     if (state.type === "scores") setScores(state.scores);
     if (state.type === "recent-scores") setRecentScores(state.scores);
+    if (state.type === "elo-scores") setEloScores(state.scores);
     if (state.type === "player-deleted") void checkCurrentSession();
     if (state.type === "arena-reset") {
       latestMapStage = undefined;
@@ -631,8 +647,9 @@ window.setInterval(() => void refreshDiagnostics(), DIAGNOSTICS_REFRESH_MS);
 document.addEventListener("visibilitychange", () => void refreshDiagnostics());
 
 authButton.addEventListener("click", () => { joinAfterLogin = false; openAuth(); });
-byId("lifetime-ranking").addEventListener("click", () => showRanking(false));
-byId("recent-ranking").addEventListener("click", () => showRanking(true));
+for (const mode of ["lifetime", "recent", "elo"] as const) {
+  byId(`${mode}-ranking`).addEventListener("click", () => showRanking(mode));
+}
 canvas.addEventListener("click", event => inspectTank(view.pickTank(event.clientX, event.clientY)));
 byId("inspect-own").addEventListener("click", () => inspectTank(account?.id));
 historyVersion.addEventListener("change", syncHistoryButtons);
@@ -848,9 +865,11 @@ async function initialize() {
   showRulesOnFirstVisit();
   // Use the same feed for anonymous spectators and signed-in participants.
   try {
-    const initial = await request<{ map: ArenaMap; frame: ArenaFrame; scores: Score[]; recentScores: RecentScore[]; maxTanks: number }>("/api/arena");
+    const initial = await request<{ map: ArenaMap; frame: ArenaFrame; scores: Score[]; recentScores: RecentScore[];
+      eloScores: EloScore[]; maxTanks: number }>("/api/arena");
     setMap(initial.map); setFrame(initial.frame); setScores(initial.scores);
     setRecentScores(initial.recentScores ?? []);
+    setEloScores(initial.eloScores ?? []);
     if (Number.isInteger(initial.maxTanks) && initial.maxTanks !== DEFAULT_MAX_TANKS) paintGuide(initial.maxTanks);
   } catch { connection("正在连接", false); }
   connect();

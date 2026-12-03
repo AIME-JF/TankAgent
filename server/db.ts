@@ -1,9 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { MIN_ROUND_PARTICIPATION_MS, RECENT_ROUND_LIMIT, type AdminPlayer, type RecentScore, type RoundResult,
+import { ELO_RULES, MIN_ROUND_PARTICIPATION_MS, RECENT_ROUND_LIMIT, type AdminPlayer, type EloScore, type RecentScore, type RoundResult,
   type Score, type SessionAccount, type StrategyComparison, type StrategyStats, type TankProfile } from "../shared/protocol.js";
 import type { Arena, PersistedArena } from "./arena.js";
+import { rateRound, type EloEntrant } from "./elo.js";
 
 export interface User extends SessionAccount { passwordHash: string | null; hasFeishu: number }
 export interface Program { id: number; code: string; version: number }
@@ -60,6 +61,22 @@ export class Store {
         PRIMARY KEY (round, user_id)
       );
       CREATE INDEX IF NOT EXISTS round_results_user ON round_results(user_id);
+      CREATE TABLE IF NOT EXISTS elo_encounters (
+        round INTEGER NOT NULL,
+        attacker_id INTEGER NOT NULL REFERENCES tanks(user_id) ON DELETE CASCADE,
+        victim_id INTEGER NOT NULL REFERENCES tanks(user_id) ON DELETE CASCADE,
+        kills INTEGER NOT NULL,
+        PRIMARY KEY (round, attacker_id, victim_id)
+      );
+      CREATE INDEX IF NOT EXISTS elo_encounters_attacker ON elo_encounters(attacker_id);
+      CREATE INDEX IF NOT EXISTS elo_encounters_victim ON elo_encounters(victim_id);
+      CREATE TABLE IF NOT EXISTS elo_round_ratings (
+        round INTEGER NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES tanks(user_id) ON DELETE CASCADE,
+        rating REAL NOT NULL, rounds INTEGER NOT NULL,
+        PRIMARY KEY (round, user_id)
+      );
+      CREATE INDEX IF NOT EXISTS elo_round_ratings_user ON elo_round_ratings(user_id, round DESC);
       CREATE TABLE IF NOT EXISTS strategy_rounds (
         user_id INTEGER NOT NULL REFERENCES tanks(user_id) ON DELETE CASCADE,
         version INTEGER NOT NULL, round INTEGER NOT NULL,
@@ -205,6 +222,18 @@ export class Store {
     return rows.map(row => ({ ...row, active: !!row.active }));
   }
 
+  eloLeaderboard(): EloScore[] {
+    const rows = this.db.prepare(`
+      SELECT ${tankIdentityColumns} e.rating, e.rounds
+      FROM tanks t JOIN users u ON u.id = t.user_id
+      JOIN elo_round_ratings e ON e.user_id = t.user_id AND e.round = (
+        SELECT round FROM elo_round_ratings WHERE user_id = t.user_id ORDER BY round DESC LIMIT 1
+      )
+      ORDER BY t.active DESC, e.rating DESC, e.rounds DESC, u.id LIMIT 100
+    `).all() as unknown as (Omit<EloScore, "active"> & { active: number })[];
+    return rows.map(row => ({ ...row, active: !!row.active }));
+  }
+
   personalScore(id: number) {
     const row = this.db.prepare(`
       SELECT ${scoreColumns}
@@ -273,10 +302,13 @@ export class Store {
 
   deletePlayer(id: number) {
     if (!this.db.prepare("SELECT 1 FROM users WHERE id = ? AND feishu_id IS NOT ?").get(id, this.ownerIdentity)) return false;
+    const earliest = this.db.prepare("SELECT MIN(round) AS round FROM elo_round_ratings WHERE user_id = ?")
+      .get(id) as { round: number | null };
     this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(id);
     this.db.prepare("DELETE FROM round_results WHERE user_id = ?").run(id);
     this.db.prepare("DELETE FROM tanks WHERE user_id = ?").run(id);
     this.db.prepare("DELETE FROM users WHERE id = ?").run(id);
+    if (earliest.round !== null) this.replayEloFrom(earliest.round);
     return true;
   }
 
@@ -313,7 +345,9 @@ export class Store {
         FROM round_results r WHERE r.round = ? AND r.user_id = t.user_id
       `).run(round);
       this.db.prepare("DELETE FROM strategy_rounds WHERE round = ?").run(round);
-      return this.db.prepare("DELETE FROM round_results WHERE round = ?").run(round).changes > 0;
+      const removed = this.db.prepare("DELETE FROM round_results WHERE round = ?").run(round).changes > 0;
+      if (this.db.prepare("DELETE FROM elo_encounters WHERE round = ?").run(round).changes) this.replayEloFrom(round);
+      return removed;
     });
   }
 
@@ -321,6 +355,8 @@ export class Store {
     this.transaction(() => {
       this.db.exec(`
         DELETE FROM round_results;
+        DELETE FROM elo_encounters;
+        DELETE FROM elo_round_ratings;
         DELETE FROM strategy_rounds;
         UPDATE tanks SET total_kills = 0, round_kills = 0, round_deaths = 0, finished_kills = 0, rounds = 0, joined_round = 0;
       `);
@@ -341,8 +377,48 @@ export class Store {
     for (const { id, version, playedMs } of activity) record.run(id, version, round, playedMs, 0);
   }
 
-  settle({ playingRound: round, credited, victims, closed, hasFullRoundStats }:
-    Pick<ReturnType<Arena["step"]>, "playingRound" | "credited" | "victims" | "closed" | "hasFullRoundStats">, joined: number[]) {
+  private applyEloRound(round: number) {
+    const rows = this.db.prepare(`
+      SELECT p.user_id AS id, COALESCE(e.rating, ${ELO_RULES.initialRating}) AS rating, COALESCE(e.rounds, 0) AS rounds
+      FROM round_results p LEFT JOIN elo_round_ratings e ON e.user_id = p.user_id AND e.round = (
+        SELECT round FROM elo_round_ratings WHERE user_id = p.user_id AND round < p.round ORDER BY round DESC LIMIT 1
+      )
+      WHERE p.round = ? AND p.played_ms >= ${MIN_ROUND_PARTICIPATION_MS} ORDER BY p.user_id
+    `).all(round) as Omit<EloEntrant, "kills" | "deaths">[];
+    if (rows.length < 2) return false;
+    const entrants = new Map(rows.map(row => [row.id, { ...row, kills: 0, deaths: 0 }]));
+    const encounters = this.db.prepare("SELECT attacker_id AS attackerId, victim_id AS victimId, kills FROM elo_encounters WHERE round = ?")
+      .all(round) as { attackerId: number; victimId: number; kills: number }[];
+    let effectiveCombat = false;
+    for (const { attackerId, victimId, kills } of encounters) {
+      const attacker = entrants.get(attackerId);
+      const victim = entrants.get(victimId);
+      if (!attacker || !victim) continue;
+      victim.deaths += kills;
+      if (attackerId !== victimId) {
+        attacker.kills += kills;
+        effectiveCombat = true;
+      }
+    }
+    if (!effectiveCombat) return false;
+
+    const write = this.db.prepare("INSERT INTO elo_round_ratings (round, user_id, rating, rounds) VALUES (?, ?, ?, ?)");
+    for (const { id, rating, rounds } of rateRound([...entrants.values()])) write.run(round, id, rating, rounds);
+    return true;
+  }
+
+  private replayEloFrom(round: number) {
+    this.db.prepare("DELETE FROM elo_round_ratings WHERE round >= ?").run(round);
+    const rounds = this.db.prepare(`
+      SELECT DISTINCT k.round FROM elo_encounters k
+      JOIN round_results r ON r.round = k.round AND r.user_id = k.attacker_id
+      WHERE k.round >= ? AND k.attacker_id <> k.victim_id ORDER BY k.round
+    `).all(round) as { round: number }[];
+    for (const result of rounds) this.applyEloRound(result.round);
+  }
+
+  settle({ playingRound: round, credited, victims, closed, hasFullRoundStats, hasFullEloStats }:
+    Pick<ReturnType<Arena["step"]>, "playingRound" | "credited" | "victims" | "closed" | "hasFullRoundStats" | "hasFullEloStats">, joined: number[]) {
     const mark = this.db.prepare("UPDATE tanks SET joined_round = ? WHERE user_id = ? AND joined_round <> ?");
     const award = this.db.prepare("UPDATE tanks SET total_kills = total_kills + 1, round_kills = round_kills + 1 WHERE user_id = ?");
     for (const id of joined) mark.run(round, id, round);
@@ -354,6 +430,18 @@ export class Store {
     if (victims.length) {
       const recordDeath = this.db.prepare("UPDATE tanks SET round_deaths = round_deaths + 1 WHERE user_id = ?");
       for (const id of victims) recordDeath.run(id);
+      if (hasFullEloStats) {
+        const recordEncounter = this.db.prepare(`
+          INSERT INTO elo_encounters (round, attacker_id, victim_id, kills) VALUES (?, ?, ?, 1)
+          ON CONFLICT(round, attacker_id, victim_id) DO UPDATE SET kills = kills + 1
+        `);
+        const creditedVictims = new Set<number>();
+        for (const { id, victimId } of credited) {
+          recordEncounter.run(round, id, victimId);
+          creditedVictims.add(victimId);
+        }
+        for (const id of victims) if (!creditedVictims.has(id)) recordEncounter.run(round, id, id);
+      }
     }
     if (!closed) return;
     this.db.prepare(`
@@ -378,6 +466,15 @@ export class Store {
         round_kills = 0, round_deaths = 0
       FROM round_results r WHERE r.round = ? AND r.user_id = t.user_id
     `).run(round);
+    if (hasFullEloStats) this.db.prepare(`
+      WITH eligible AS (
+        SELECT user_id FROM round_results WHERE round = ? AND played_ms >= ${MIN_ROUND_PARTICIPATION_MS}
+      )
+      DELETE FROM elo_encounters WHERE round = ? AND (attacker_id NOT IN eligible OR victim_id NOT IN eligible)
+    `).run(round, round);
+    if (!hasFullEloStats || !this.applyEloRound(round)) {
+      this.db.prepare("DELETE FROM elo_encounters WHERE round = ?").run(round);
+    }
   }
 
   transaction<T>(operation: () => T): T {
