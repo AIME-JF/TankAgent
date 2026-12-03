@@ -49,14 +49,23 @@
         </section>
 
         <aside class="panel scores" aria-labelledby="score-title">
-          <div class="panel-header"><div class="panel-title"><h2 id="score-title">击杀榜</h2></div></div>
+          <div class="panel-header">
+            <h2 id="score-title">击杀榜</h2>
+            <div class="score-switch" role="group" aria-label="榜单视图">
+              <button id="lifetime-ranking" class="button button-small" type="button" aria-pressed="true">累计榜</button>
+              <button id="recent-ranking" class="button button-small" type="button" aria-pressed="false">近期榜</button>
+            </div>
+          </div>
           <div class="score-scroll">
             <table class="score-table">
-              <thead><tr><th scope="col">玩家</th><th scope="col">总击杀</th><th scope="col">本场</th><th scope="col">场次</th><th scope="col">场均</th></tr></thead>
+              <thead>
+                <tr id="lifetime-columns"><th scope="col">玩家</th><th scope="col">总击杀</th><th scope="col">本场</th><th scope="col">场次</th><th scope="col">场均</th></tr>
+                <tr id="recent-columns" hidden><th scope="col">玩家</th><th scope="col">K/D</th><th scope="col">归一占比</th><th scope="col">样本</th></tr>
+              </thead>
               <tbody id="ranking"><tr><td colspan="5" class="no-scores">还没有参赛坦克</td></tr></tbody>
             </table>
           </div>
-          <div class="score-foot">场均按已结算场次计算</div>
+          <div id="score-foot" class="score-foot">场均按已结算场次计算</div>
           <section class="tank-inspector" aria-labelledby="tank-inspector-title">
             <div class="inspector-head">
               <h2 id="tank-inspector-title">坦克决策</h2>
@@ -126,7 +135,7 @@
     <dialog id="rules" class="rules" aria-labelledby="rules-title">
       <div class="dialog-head"><h2 id="rules-title">TankAgent 玩法</h2><button class="button button-small" data-close="rules" type="button" aria-label="关闭玩法说明">关闭</button></div>
       <dl class="rules-list">
-        <div><dt>观战</dt><dd>打开页面即可实时观战。右侧击杀榜显示累计击杀、本场击杀和场均击杀。</dd></div>
+        <div><dt>观战</dt><dd>累计榜显示总击杀、本场击杀和场均。近期榜统计每人最近 10 场有效对局，单场累计在场满 60 秒才计入。</dd></div>
         <div><dt>参赛</dt><dd>登录后点击「创建坦克」，提交 JavaScript 策略来控制你的坦克。编辑器里有可直接使用的示例。</dd></div>
         <div><dt>比赛</dt><dd>至少两台坦克在场时开始计时，每场 <span id="rules-minutes"></span> 分钟。人数不足会暂停，凑齐后继续。</dd></div>
         <div><dt>地形</dt><dd>两组 L 形掩体分布在对角，中央断墙两侧各有错位通道可绕行。每轮结束前 <span id="rules-wall-warning"></span> 秒会预告安全的短墙换位。橙色是将撤下的墙，蓝色虚线是新位置。新一轮开场时，位置安全才会换墙。</dd></div>
@@ -181,7 +190,7 @@
           <button type="button" id="admin-reset-arena" class="button button-small button-danger">一键重置赛局</button>
         </div>
         <div class="admin-table"><table>
-          <thead><tr><th scope="col">比赛</th><th scope="col">参赛坦克</th><th scope="col">击杀</th><th scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col">比赛</th><th scope="col">有效参赛</th><th scope="col">击杀</th><th scope="col">操作</th></tr></thead>
           <tbody id="admin-round-rows"></tbody>
         </table></div>
       </section>

@@ -83,10 +83,15 @@ function broadcast(message: ServerMessage, target?: WebSocket) {
   if (target || sockets.clients.size) sendData(JSON.stringify(message), target);
 }
 
-function sendScores() { broadcast({ type: "scores", scores: store.leaderboard() }); }
+function sendScores(includeRecent = true) {
+  if (!sockets.clients.size) return;
+  broadcast({ type: "scores", scores: store.leaderboard() });
+  if (includeRecent) broadcast({ type: "recent-scores", scores: store.recentLeaderboard() });
+}
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, uptimeSeconds: Math.floor((Date.now() - healthySince) / 1000) }));
-app.get("/api/arena", (_req, res) => res.json({ map: arena.map, frame: arena.frame(), scores: store.leaderboard(), maxTanks }));
+app.get("/api/arena", (_req, res) => res.json({ map: arena.map, frame: arena.frame(), scores: store.leaderboard(),
+  recentScores: store.recentLeaderboard(), maxTanks }));
 app.get("/api/arena/tanks/:id/strategies", (req, res) => {
   const id = positiveInteger(req.params.id);
   const comparison = id === undefined ? null : store.strategyComparison(id);
@@ -293,6 +298,7 @@ server.on("upgrade", (request, socket, head) => {
     responsive.add(ws);
     broadcast({ type: "map", map: arena.map }, ws);
     broadcast({ type: "scores", scores: store.leaderboard() }, ws);
+    broadcast({ type: "recent-scores", scores: store.recentLeaderboard() }, ws);
     broadcast(arena.frame(), ws);
   });
 });
@@ -322,11 +328,11 @@ const simulation = setInterval(() => {
     dirty ||= arena.running || arena.save().tanks.some(tank => !tank.hp);
     if (joined.length || change.victims.length || change.closed || change.repositioned || change.mapChanged || change.wallWarningChanged) {
       saveProgress(change.playingRound, () => {
-        store.settle(change.playingRound, joined, change.credited, change.closed);
+        store.settle(change, joined);
       });
       for (const id of joined) marked.add(id);
       if (change.closed) marked.clear();
-      if (change.closed || change.credited.length) sendScores();
+      if (change.closed || change.credited.length) sendScores(change.closed);
       if (change.mapChanged) broadcast({ type: "map", map: arena.map });
       if (change.mapChanged || change.wallWarningChanged) sendFrame();
       dirty = false;

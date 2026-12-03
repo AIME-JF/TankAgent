@@ -60,6 +60,7 @@ export interface PersistedArena {
   tanks: Tank[];
   shots: Shot[];
   nextShotId: number;
+  hasFullRoundStats?: boolean;
   pendingWallShift?: ScheduledWallShift;
 }
 
@@ -135,12 +136,14 @@ export class Arena {
   private duel?: DuelWatch;
   private repositionedAtMs?: number;
   private pendingWallShift?: ScheduledWallShift;
+  private hasFullRoundStats: boolean;
   private readonly recentKills: { event: KillEvent; expiresAt: number }[] = [];
   map: ArenaMap;
 
   constructor(saved?: PersistedArena) {
     this.map = saved ? { ...saved.map, stage: saved.map.stage ?? saved.map.revision } : initialMap();
     this.elapsedMs = saved?.elapsedMs ?? 0;
+    this.hasFullRoundStats = saved?.hasFullRoundStats ?? this.elapsedMs % ROUND_MS === 0;
     this.nextShotId = saved?.nextShotId ?? 1;
     this.shots = saved?.shots ?? [];
     const pending = saved?.pendingWallShift;
@@ -186,7 +189,7 @@ export class Arena {
 
   save(): PersistedArena {
     return { map: this.map, elapsedMs: this.elapsedMs, tanks: [...this.tanks.values()], shots: this.shots,
-      nextShotId: this.nextShotId, pendingWallShift: this.pendingWallShift };
+      nextShotId: this.nextShotId, pendingWallShift: this.pendingWallShift, hasFullRoundStats: this.hasFullRoundStats };
   }
 
   private wallChange() {
@@ -256,9 +259,12 @@ export class Arena {
       if (this.shotEvents[0]?.[1] < cutoff) this.shotEvents = this.shotEvents.filter(event => event[1] >= cutoff);
     }
     const closed = this.round !== playingRound;
+    const hasFullRoundStats = this.hasFullRoundStats;
+    if (closed) this.hasFullRoundStats = true;
     const terrainChange = this.advanceTerrain(before, closed);
     const mapChanged = terrainChange === "map";
-    return { playingRound, participants, closed, mapChanged, wallWarningChanged: terrainChange === "warning", victims, credited, repositioned };
+    return { playingRound, participants, closed, hasFullRoundStats, mapChanged,
+      wallWarningChanged: terrainChange === "warning", victims, credited, repositioned };
   }
 
   private advanceTerrain(before: number, closed: boolean) {

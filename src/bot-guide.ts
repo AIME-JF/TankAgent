@@ -1,6 +1,6 @@
 import {
   BOT_LIMITS, DECISION_INTERVAL_MS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, MAP_RULES, MAX_CODE_LENGTH,
-  MAX_DECISION_BATCH_MS, PHYSICS, RESPAWN_MS, ROUND_MS,
+  MAX_DECISION_BATCH_MS, MIN_ROUND_PARTICIPATION_MS, PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
 } from "../shared/protocol.js";
 
 const ESCAPE_AFTER_MS = 2000;
@@ -152,7 +152,8 @@ export function guide(maxTanks: number): GuideSection[] {
         `每场累计 ${ROUND_MS / 1000} 秒有效对战时间。至少两台已入场坦克时推进计时，复活中的坦克也算在场。少于两台时暂停，人数恢复后续计；下一场编号递增，场次切换也会保留坦克位置、血量和场内炮弹。`,
         `坦克初始有 ${p.hitPoints} 点生命，每次中弹扣 1 点，击毁后 ${RESPAWN_MS / 1000} 秒复活并回满血。复活计时在比赛暂停时也会继续。重生点会尽量远离其他活坦克和弹道，初始朝向地图中心。`,
         `双车对战时，赛场用连续 ${DUEL_STALEMATE_MS / 1000} 秒的轨迹判断僵局。如果双方都困在小范围，或一台几乎不动、另一台在附近反复绕行，赛场会重排位置并清空在途炮弹。持续接近、受伤或在无遮挡的情况下有炮弹擦近对手会延后重排。血量与计时保留，重排不计击杀。`,
-        "最后一发击毁其他坦克的炮弹为发射者记 1 次击杀。反弹自毁不计分。总击杀包含本场，场均击杀 = 已结算场次击杀数 ÷ 参与的已结算场数。中途入场也可计入该场。",
+        `最后一发击毁其他坦克的炮弹为发射者记 1 次击杀。反弹自毁记一次阵亡，击杀不加分。单场累计在场满 ${MIN_ROUND_PARTICIPATION_MS / 1000} 秒的已结算对局才算有效，计时暂停期间不累计。短场的击杀仍计入总击杀，场均使用有效场次及这些场次的击杀。`,
+        `近期榜统计每人最近 ${RECENT_ROUND_LIMIT} 场有完整数据的有效对局。K/D = 总击杀 ÷ max(1, 总阵亡)。单场归一占比 = 你的击杀 ÷ 全体有效参赛者击杀 × 有效参赛人数，100% 为均分基准。至少两名有效参赛者且他们合计有击杀时才计算该场占比，再对可计算的场次等权平均。版本对比仍按各版本实战时长统计。`,
         "编辑器可载入已经存档的历史策略。保存与当前不同的旧代码会生成新的策略版本，战绩仍按各自的版本记录。",
       ],
     },

@@ -1,4 +1,6 @@
 export const ROUND_MS = 120_000;
+export const MIN_ROUND_PARTICIPATION_MS = 60_000;
+export const RECENT_ROUND_LIMIT = 10;
 export const RESPAWN_MS = 3_000;
 export const OBSERVER_INTERVAL_MS = 200;
 export const MAX_CODE_LENGTH = 12_000;
@@ -96,6 +98,13 @@ export interface Score extends Account {
   rounds: number;
   finishedKills: number;
 }
+export interface RecentScore extends Account {
+  active: boolean;
+  tankName: string | null;
+  rounds: number;
+  kd: number;
+  killShare: number | null;
+}
 
 export type TankFrame = [id: number, x: number, y: number, angle: number, hp: number, respawnMs: number, decision?: number];
 export type ShotFrame = [id: number, x: number, y: number, ownerId: number];
@@ -120,4 +129,5 @@ export interface ArenaFrame {
 export function frameTime(frame: ArenaFrame) { return (frame.round - 1) * ROUND_MS + frame.elapsedMs; }
 
 export type ServerMessage = ArenaFrame | { type: "map"; map: ArenaMap }
-  | { type: "scores"; scores: Score[] } | { type: "player-deleted" } | { type: "arena-reset" };
+  | { type: "scores"; scores: Score[] } | { type: "recent-scores"; scores: RecentScore[] }
+  | { type: "player-deleted" } | { type: "arena-reset" };

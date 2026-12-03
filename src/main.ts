@@ -1,7 +1,8 @@
 import "./styles.css";
 import {
-  BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
-  type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type KillEvent, type Score,
+  BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH,
+  PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
+  type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type KillEvent, type RecentScore, type Score,
   type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
 } from "../shared/protocol.js";
 import { installAdminPanel } from "./admin.js";
@@ -42,6 +43,8 @@ let mode: "login" | "register" = "login";
 let ownTank: TankDetails["tank"] = null;
 let ownScore: Score | null = null;
 let scores: Score[] = [];
+let recentScores: RecentScore[] = [];
+let showingRecent = false;
 let joinAfterLogin = false;
 let guidePrompt = "";
 let openingEditor = false;
@@ -168,7 +171,7 @@ function syncTankInspection() {
   const own = account && (ownTank || scores.some(score => score.id === account?.id)) ? account.id : undefined;
   const id = selectedTankId ?? own;
   byId("inspect-own").hidden = own === undefined || id === own;
-  const score = scores.find(score => score.id === id) ?? (id === own ? ownScore : null);
+  const score = scores.find(score => score.id === id) ?? recentScores.find(score => score.id === id) ?? (id === own ? ownScore : null);
   const name = id === undefined ? "" : score?.username ?? (id === own ? account?.username : undefined) ?? `坦克 #${id}`;
   message("inspected-name", score?.tankName ? `${name}（${score.tankName}）` : name);
   for (const button of ranking.querySelectorAll<HTMLButtonElement>("button[data-tank-id]")) {
@@ -251,14 +254,39 @@ function paintAccount() {
 function setScores(items: Score[]) {
   scores = items;
   view.setScores(items);
+  if (!showingRecent) paintRanking();
+  paintAccount();
+  paintKills(latestFrame?.kills);
+}
+
+function setRecentScores(items: RecentScore[]) {
+  recentScores = items;
+  if (!showingRecent) return;
+  paintRanking();
+  syncTankInspection();
+}
+
+function showRanking(recent: boolean) {
+  showingRecent = recent;
+  byId("lifetime-ranking").setAttribute("aria-pressed", String(!recent));
+  byId("recent-ranking").setAttribute("aria-pressed", String(recent));
+  byId("lifetime-columns").hidden = recent;
+  byId("recent-columns").hidden = !recent;
+  text("score-foot", recent ? `近 ${RECENT_ROUND_LIMIT} 场有效对局 · 100% 为同场均分` : "场均按已结算的参赛场次计算");
+  paintRanking();
+  syncTankInspection();
+}
+
+function paintRanking() {
+  const items = showingRecent ? recentScores : scores;
   const focused = document.activeElement;
   const focusedTank = focused instanceof HTMLButtonElement && ranking.contains(focused) ? focused.dataset.tankId : undefined;
   ranking.replaceChildren();
   if (!items.length) {
     const cell = ranking.insertRow().insertCell();
-    cell.colSpan = 5;
+    cell.colSpan = showingRecent ? 4 : 5;
     cell.className = "no-scores";
-    cell.textContent = "还没有参赛坦克";
+    cell.textContent = showingRecent ? "暂无完整结算的有效对局" : "还没有参赛坦克";
   }
   for (const [index, item] of items.entries()) {
     const row = ranking.insertRow();
@@ -286,12 +314,13 @@ function setScores(items: Score[]) {
     name.append(place, swatch, usernameLabel);
     identity.append(name);
     if (name.dataset.tankId === focusedTank) name.focus({ preventScroll: true });
-    for (const amount of [item.totalKills, item.roundKills, item.rounds, average(item)]) {
+    const values = "kd" in item
+      ? [item.kd.toFixed(2), item.killShare === null ? "—" : `${Math.round(item.killShare * 100)}%`, item.rounds]
+      : [item.totalKills, item.roundKills, item.rounds, average(item)];
+    for (const amount of values) {
       row.insertCell().textContent = String(amount);
     }
   }
-  paintAccount();
-  paintKills(latestFrame?.kills);
 }
 
 function paintKills(kills: KillEvent[] = []) {
@@ -384,6 +413,7 @@ function connect() {
     if (state.type === "map") setMap(state.map);
     if (state.type === "frame") setFrame(state);
     if (state.type === "scores") setScores(state.scores);
+    if (state.type === "recent-scores") setRecentScores(state.scores);
     if (state.type === "player-deleted") void checkCurrentSession();
     if (state.type === "arena-reset") {
       view.resetMotion();
@@ -583,6 +613,8 @@ window.setInterval(() => void refreshDiagnostics(), DIAGNOSTICS_REFRESH_MS);
 document.addEventListener("visibilitychange", () => void refreshDiagnostics());
 
 authButton.addEventListener("click", () => { joinAfterLogin = false; openAuth(); });
+byId("lifetime-ranking").addEventListener("click", () => showRanking(false));
+byId("recent-ranking").addEventListener("click", () => showRanking(true));
 canvas.addEventListener("click", event => inspectTank(view.pickTank(event.clientX, event.clientY)));
 byId("inspect-own").addEventListener("click", () => inspectTank(account?.id));
 historyVersion.addEventListener("change", syncHistoryButtons);
@@ -798,8 +830,9 @@ async function initialize() {
   showRulesOnFirstVisit();
   // Use the same feed for anonymous spectators and signed-in participants.
   try {
-    const initial = await request<{ map: ArenaMap; frame: ArenaFrame; scores: Score[]; maxTanks: number }>("/api/arena");
+    const initial = await request<{ map: ArenaMap; frame: ArenaFrame; scores: Score[]; recentScores: RecentScore[]; maxTanks: number }>("/api/arena");
     setMap(initial.map); setFrame(initial.frame); setScores(initial.scores);
+    setRecentScores(initial.recentScores ?? []);
     if (Number.isInteger(initial.maxTanks) && initial.maxTanks !== DEFAULT_MAX_TANKS) paintGuide(initial.maxTanks);
   } catch { connection("正在连接", false); }
   connect();

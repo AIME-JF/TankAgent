@@ -114,7 +114,7 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
       row.insertCell().textContent = String(round.kills);
       action(row.insertCell(), "清除战绩", () => {
         void mutate(`/api/admin/rounds/${round.round}`, "DELETE",
-          `清除第 ${round.round} 场的战绩？该场计入的击杀、参赛场次和场均击杀都会重新计算。`, `已清除第 ${round.round} 场战绩。`);
+          `清除第 ${round.round} 场的战绩？累计榜、近期榜和策略版本统计都会扣除该场数据。`, `已清除第 ${round.round} 场战绩。`);
       }, true);
     }
   }

@@ -1,18 +1,23 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { AdminPlayer, RoundResult, Score, SessionAccount, StrategyComparison, StrategyStats, TankProfile } from "../shared/protocol.js";
-import type { KillCredit, PersistedArena } from "./arena.js";
+import { MIN_ROUND_PARTICIPATION_MS, RECENT_ROUND_LIMIT, type AdminPlayer, type RecentScore, type RoundResult,
+  type Score, type SessionAccount, type StrategyComparison, type StrategyStats, type TankProfile } from "../shared/protocol.js";
+import type { Arena, PersistedArena } from "./arena.js";
 
 export interface User extends SessionAccount { passwordHash: string | null; hasFeishu: number }
 export interface Program { id: number; code: string; version: number }
 export interface StrategyTime { id: number; version: number; playedMs: number }
 
 const colors = ["#b53733", "#237b52", "#295ca6", "#9b5b15", "#754697", "#007d80", "#ae3961", "#555777"];
-const scoreColumns = `
+const tankIdentityColumns = `
   u.id, u.username, u.color, t.active, CASE WHEN t.label = 'full' AND t.tank_name <> '' THEN t.tank_name END AS tankName,
-  t.label, t.total_kills AS totalKills, t.round_kills AS roundKills, t.finished_kills AS finishedKills, t.rounds
 `;
+const scoreColumns = `
+  ${tankIdentityColumns} t.label, t.total_kills AS totalKills, t.round_kills AS roundKills, t.finished_kills AS finishedKills, t.rounds
+`;
+const countedRound = `(played_ms IS NULL OR played_ms >= ${MIN_ROUND_PARTICIPATION_MS})`;
+const recentRound = `deaths IS NOT NULL AND played_ms >= ${MIN_ROUND_PARTICIPATION_MS}`;
 type ScoreRow = Omit<Score, "active"> & { active: number };
 function toScore(row: ScoreRow): Score { return { ...row, active: !!row.active }; }
 
@@ -43,7 +48,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS tanks (
         user_id INTEGER PRIMARY KEY REFERENCES users(id), code TEXT NOT NULL, active INTEGER NOT NULL,
         total_kills INTEGER NOT NULL DEFAULT 0, round_kills INTEGER NOT NULL DEFAULT 0,
-        finished_kills INTEGER NOT NULL DEFAULT 0, rounds INTEGER NOT NULL DEFAULT 0,
+        finished_kills INTEGER NOT NULL DEFAULT 0, rounds INTEGER NOT NULL DEFAULT 0, round_deaths INTEGER NOT NULL DEFAULT 0,
         joined_round INTEGER NOT NULL DEFAULT 0,
         tank_name TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT 'full',
         removed INTEGER NOT NULL DEFAULT 0, strategy_version INTEGER NOT NULL DEFAULT 1
@@ -51,6 +56,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS arena_state (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS round_results (
         round INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id), kills INTEGER NOT NULL,
+        played_ms INTEGER, deaths INTEGER, kill_share REAL,
         PRIMARY KEY (round, user_id)
       );
       CREATE INDEX IF NOT EXISTS round_results_user ON round_results(user_id);
@@ -75,7 +81,13 @@ export class Store {
       if (!tanks.has("label")) this.db.exec("ALTER TABLE tanks ADD COLUMN label TEXT NOT NULL DEFAULT 'full'");
       if (!tanks.has("removed")) this.db.exec("ALTER TABLE tanks ADD COLUMN removed INTEGER NOT NULL DEFAULT 0");
       if (!tanks.has("strategy_version")) this.db.exec("ALTER TABLE tanks ADD COLUMN strategy_version INTEGER NOT NULL DEFAULT 1");
+      if (!tanks.has("round_deaths")) this.db.exec("ALTER TABLE tanks ADD COLUMN round_deaths INTEGER NOT NULL DEFAULT 0");
+      const rounds = new Set(this.db.prepare("PRAGMA table_info(round_results)").all().map(row => row.name));
+      if (!rounds.has("played_ms")) this.db.exec("ALTER TABLE round_results ADD COLUMN played_ms INTEGER");
+      if (!rounds.has("deaths")) this.db.exec("ALTER TABLE round_results ADD COLUMN deaths INTEGER");
+      if (!rounds.has("kill_share")) this.db.exec("ALTER TABLE round_results ADD COLUMN kill_share REAL");
       this.db.exec(`
+        CREATE INDEX IF NOT EXISTS round_results_recent ON round_results(user_id, round DESC) WHERE ${recentRound};
         INSERT OR IGNORE INTO strategy_sources (user_id, version, code)
         SELECT user_id, strategy_version, code FROM tanks WHERE removed = 0 AND code <> ''
       `);
@@ -179,6 +191,20 @@ export class Store {
     return rows.map(toScore);
   }
 
+  recentLeaderboard(): RecentScore[] {
+    const rows = this.db.prepare(`
+      SELECT ${tankIdentityColumns} COUNT(*) AS rounds, 1.0 * SUM(r.kills) / MAX(1, SUM(r.deaths)) AS kd,
+        AVG(r.kill_share) AS killShare
+      FROM tanks t JOIN users u ON u.id = t.user_id
+      JOIN round_results r ON r.user_id = t.user_id AND r.round IN (
+        SELECT round FROM round_results WHERE user_id = t.user_id AND ${recentRound}
+        ORDER BY round DESC LIMIT ${RECENT_ROUND_LIMIT}
+      )
+      GROUP BY t.user_id ORDER BY killShare DESC NULLS LAST, kd DESC, rounds DESC, u.id LIMIT 100
+    `).all() as unknown as (Omit<RecentScore, "active"> & { active: number })[];
+    return rows.map(row => ({ ...row, active: !!row.active }));
+  }
+
   personalScore(id: number) {
     const row = this.db.prepare(`
       SELECT ${scoreColumns}
@@ -272,7 +298,7 @@ export class Store {
 
   roundHistory(before: number, amount: number) {
     return this.db.prepare(`
-      SELECT round, count(*) AS participants, sum(kills) AS kills
+      SELECT round, sum(${countedRound}) AS participants, sum(kills) AS kills
       FROM round_results WHERE round < ? GROUP BY round ORDER BY round DESC LIMIT ?
     `).all(before, amount) as unknown as RoundResult[];
   }
@@ -281,7 +307,9 @@ export class Store {
     return this.transaction(() => {
       this.db.prepare(`
         UPDATE tanks AS t SET
-          total_kills = total_kills - r.kills, finished_kills = finished_kills - r.kills, rounds = rounds - 1
+          total_kills = total_kills - r.kills,
+          finished_kills = finished_kills - CASE WHEN ${countedRound} THEN r.kills ELSE 0 END,
+          rounds = rounds - ${countedRound}
         FROM round_results r WHERE r.round = ? AND r.user_id = t.user_id
       `).run(round);
       this.db.prepare("DELETE FROM strategy_rounds WHERE round = ?").run(round);
@@ -294,7 +322,7 @@ export class Store {
       this.db.exec(`
         DELETE FROM round_results;
         DELETE FROM strategy_rounds;
-        UPDATE tanks SET total_kills = 0, round_kills = 0, finished_kills = 0, rounds = 0, joined_round = 0;
+        UPDATE tanks SET total_kills = 0, round_kills = 0, round_deaths = 0, finished_kills = 0, rounds = 0, joined_round = 0;
       `);
       this.saveArena(snapshot);
     });
@@ -313,7 +341,8 @@ export class Store {
     for (const { id, version, playedMs } of activity) record.run(id, version, round, playedMs, 0);
   }
 
-  settle(round: number, joined: number[], credited: KillCredit[], closed: boolean) {
+  settle({ playingRound: round, credited, victims, closed, hasFullRoundStats }:
+    Pick<ReturnType<Arena["step"]>, "playingRound" | "credited" | "victims" | "closed" | "hasFullRoundStats">, joined: number[]) {
     const mark = this.db.prepare("UPDATE tanks SET joined_round = ? WHERE user_id = ? AND joined_round <> ?");
     const award = this.db.prepare("UPDATE tanks SET total_kills = total_kills + 1, round_kills = round_kills + 1 WHERE user_id = ?");
     for (const id of joined) mark.run(round, id, round);
@@ -322,14 +351,33 @@ export class Store {
       award.run(id);
       if (version !== undefined) record.run(id, version, round, 0, 1);
     }
-    if (closed) {
-      this.db.prepare("INSERT INTO round_results (round, user_id, kills) SELECT ?, user_id, round_kills FROM tanks WHERE joined_round = ?")
-        .run(round, round);
-      this.db.prepare(`
-        UPDATE tanks SET rounds = rounds + 1, finished_kills = finished_kills + round_kills, round_kills = 0
-        WHERE joined_round = ?
-      `).run(round);
+    if (victims.length) {
+      const recordDeath = this.db.prepare("UPDATE tanks SET round_deaths = round_deaths + 1 WHERE user_id = ?");
+      for (const id of victims) recordDeath.run(id);
     }
+    if (!closed) return;
+    this.db.prepare(`
+      WITH activity AS (
+        SELECT user_id, SUM(played_ms) AS played_ms FROM strategy_rounds WHERE round = ? GROUP BY user_id
+      ), participants AS (
+        SELECT t.user_id, t.round_kills AS kills, t.round_deaths AS deaths, COALESCE(a.played_ms, 0) AS played_ms
+        FROM tanks t LEFT JOIN activity a ON a.user_id = t.user_id WHERE t.joined_round = ?
+      ), totals AS (
+        SELECT COUNT(*) AS entrants, SUM(kills) AS kills
+        FROM participants WHERE played_ms >= ${MIN_ROUND_PARTICIPATION_MS}
+      )
+      INSERT INTO round_results (round, user_id, kills, played_ms, deaths, kill_share)
+      SELECT ?, p.user_id, p.kills, p.played_ms, CASE WHEN ? THEN p.deaths END,
+        CASE WHEN ? AND p.played_ms >= ${MIN_ROUND_PARTICIPATION_MS} AND totals.entrants >= 2 AND totals.kills > 0
+          THEN 1.0 * p.kills * totals.entrants / totals.kills END
+      FROM participants p CROSS JOIN totals
+    `).run(round, round, round, Number(hasFullRoundStats), Number(hasFullRoundStats));
+    this.db.prepare(`
+      UPDATE tanks AS t SET rounds = rounds + ${countedRound},
+        finished_kills = finished_kills + CASE WHEN ${countedRound} THEN r.kills ELSE 0 END,
+        round_kills = 0, round_deaths = 0
+      FROM round_results r WHERE r.round = ? AND r.user_id = t.user_id
+    `).run(round);
   }
 
   transaction<T>(operation: () => T): T {
