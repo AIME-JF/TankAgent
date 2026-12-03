@@ -1,6 +1,6 @@
 import "./styles.css";
 import {
-  decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
+  decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
   type ArenaFrame, type ArenaMap, type AuthSession, type Score, type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
 } from "../shared/protocol.js";
 import { installAdminPanel } from "./admin.js";
@@ -54,6 +54,8 @@ byId("board-bounces").textContent = `炮弹最多反弹 ${PHYSICS.shotBounces} �
 byId("rules-minutes").textContent = String(ROUND_MS / 60_000);
 byId("rules-respawn").textContent = String(RESPAWN_MS / 1000);
 byId("rules-stalemate").textContent = String(DUEL_STALEMATE_MS / 1000);
+byId("rules-wall-interval").textContent = String(MAP_RULES.wallShiftIntervalMs / 1000);
+byId("rules-wall-warning").textContent = String(MAP_RULES.wallWarningMs / 1000);
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
 
@@ -241,7 +243,7 @@ function setScores(items: Score[]) {
 }
 
 function setMap(map: ArenaMap) {
-  byId("map-version").textContent = `地图 ${String(map.revision).padStart(2, "0")}`;
+  byId("map-version").textContent = `地图 ${String(map.stage ?? map.revision).padStart(2, "0")}`;
   view.setMap(map);
 }
 
@@ -265,6 +267,10 @@ function setFrame(frame: ArenaFrame) {
   notice.hidden = !repositionNotice;
   const text = repositionNotice ? "双方已重新布阵" : "";
   if (notice.textContent !== text) notice.textContent = text;
+  const terrain = byId("terrain-notice");
+  const terrainText = frame.wallChange ? frame.running ? `${Math.ceil(frame.wallChange.remainingMs / 1000)} 秒后换墙` : "换墙预告已暂停" : "";
+  terrain.hidden = !terrainText;
+  if (terrain.textContent !== terrainText) terrain.textContent = terrainText;
   view.setFrame(frame);
   paintDecision();
 }

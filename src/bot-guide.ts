@@ -158,9 +158,10 @@ export function guide(maxTanks: number): GuideSection[] {
     {
       title: "状态与动作",
       lines: [
-        "state = { self, enemies, bullets, map }。self 是自己的活坦克，enemies 是其他活坦克组成的数组，可能为空。坦克对象为 { id, x, y, angle, hp }，不提供对手速度、冷却、上一条指令或复活倒计时。",
+        "state = { self, enemies, bullets, map, wallChange? }。self 是自己的活坦克，enemies 是其他活坦克组成的数组，可能为空。坦克对象为 { id, x, y, angle, hp }，不提供对手速度、冷却、上一条指令或复活倒计时。",
         "bullets 是所有在飞行的炮弹数组，包括自己的炮弹。对象为 { x, y, angle, ownerId }，ownerId 与对应坦克 id 相同。坐标是瞬时值，angle 是当前速度方向，反弹后会更新。不提供炮弹 ID、已反弹次数或剩余寿命。",
-        "map 为 { width, height, revision, walls }。墙体为 { x, y, width, height } 的轴对齐矩形，x、y 是左上角。世界原点位于地图左上角，x 向右、y 向下。角度使用弧度，0 朝右，π/2 朝下，正角度顺时针。",
+        "map 为 { width, height, stage, revision, walls }。stage 是地图档位，revision 是当前地形版本。墙体为 { x, y, width, height } 的轴对齐矩形，x、y 是左上角。世界原点位于地图左上角，x 向右、y 向下。角度使用弧度，0 朝右，π/2 朝下，正角度顺时针。",
+        "换墙预告期间，wallChange 为 { remove, add, remainingMs }。remove 和 add 是将撤下、将出现的墙位，remainingMs 是预告剩余的有效对战毫秒数。实际碰撞使用 map.walls。",
         "始终返回 { move, turn, fire }。move 只取 -1（后退）、0（停）、1（前进）；turn 只取 -1（逆时针转）、0（不转）、1（顺时针转）；fire 必须是布尔值。可以在同一动作中移动、转向和请求开火。",
       ],
     },
@@ -170,7 +171,8 @@ export function guide(maxTanks: number): GuideSection[] {
         `服务器每 ${p.stepMs} 毫秒推进物理，按转向、移动、尝试开火的顺序执行。坦克半径 ${p.tankRadius}，前进和后退速度均为 ${p.moveSpeed} 坐标单位/秒，转速 ${p.turnSpeed} 弧度/秒。车身与炮口共用一个方向。坦克沿完整方向移到接触点，再用该步剩余的位移沿接触面滑动，不能穿过墙、边界或其他坦克。`,
         `两次开火尝试至少间隔 ${p.reloadMs} 毫秒，出生后首炮冷却 ${p.spawnReloadMs} 毫秒。持续返回 fire: true 会在冷却完成后尝试开火。炮弹从车体中心沿朝向偏移 ${p.muzzleOffset} 个单位生成；炮口被阻挡时也会消耗本次冷却。`,
         `炮弹速度 ${p.shotSpeed} 单位/秒、半径 ${p.shotRadius}，寿命约 ${p.shotAgeMs / 1000} 秒。碰墙或边界最多反弹 ${p.shotBounces} 次，下一次碰撞时消失。撞竖面反转 x 方向，撞横面反转 y 方向，擦到墙角按接触法线反射。炮弹命中首个触及的坦克后消失；自己的炮弹至少反弹一次后也能打中自己。`,
-        `初始地图 ${m.initialWidth} × ${m.initialHeight}。每 ${m.tanksPerStage} 台为一档，超过当前地图承载档位时，结算后最多扩一档，尺寸增加 ${m.growWidth} × ${m.growHeight}，并可能旋转旧区域内的一面墙。地图不会随着人数减少而缩回。根据 revision 检测地图更新，丢弃旧路径和墙体缓存。`,
+        `初始地图 ${m.initialWidth} × ${m.initialHeight}。每 ${m.tanksPerStage} 台为一档，超过当前地图承载档位时，结算后最多扩一档，尺寸增加 ${m.growWidth} × ${m.growHeight}，并可能旋转旧区域内的一面墙。人数减少后保留已经扩大的地图。`,
+        `每 ${m.wallShiftIntervalMs / 1000} 秒有效对战时间尝试换一面内墙，提前 ${m.wallWarningMs / 1000} 秒预告。换墙时检测坦克、炮弹和地图连通性，位置不安全就取消本次换墙。根据 revision 检测实际地形更新，丢弃旧路径和墙体缓存。`,
       ],
     },
     {

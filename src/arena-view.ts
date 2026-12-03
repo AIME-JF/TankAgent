@@ -1,4 +1,5 @@
-import { frameTime, OBSERVER_INTERVAL_MS, PHYSICS, SHOT_EVENT, type ArenaFrame, type ArenaMap, type Score, type TankFrame } from "../shared/protocol.js";
+import { frameTime, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, SHOT_EVENT,
+  type ArenaFrame, type ArenaMap, type Score, type TankFrame, type WallChangeNotice } from "../shared/protocol.js";
 
 function mix(a: number, b: number, t: number) { return a + (b - a) * t; }
 
@@ -91,6 +92,7 @@ export class ArenaView {
   private snapNextFrame = false;
   private pending = false;
   private personalId?: number;
+  private readonly reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   private inspectedId?: number;
   private hitTargets: { id: number; x: number; y: number; radius: number }[] = [];
 
@@ -207,6 +209,7 @@ export class ArenaView {
     ctx.strokeRect(0, 0, map.width, map.height);
 
     const frame = this.frame;
+    if (frame?.wallChange) this.drawWallWarning(frame.wallChange, scale);
     const progress = this.playbackMs ? Math.max(0, Math.min(1, (now - this.receivedAt) / this.playbackMs)) : 1;
     const drawShot = (x: number, y: number) => {
       ctx.beginPath();
@@ -234,6 +237,29 @@ export class ArenaView {
     }
     ctx.restore();
     if (frame && progress < 1) this.schedule();
+  }
+
+  private drawWallWarning({ remove, add, remainingMs }: WallChangeNotice, scale: number) {
+    const { ctx } = this;
+    const seconds = (MAP_RULES.wallWarningMs - remainingMs) / 1000;
+    const pulse = this.reducedMotion.matches ? .75 : .65 + .25 * Math.cos(seconds * Math.PI * 2);
+
+    ctx.save();
+    ctx.lineWidth = 2 / scale;
+    ctx.globalAlpha = pulse;
+    ctx.strokeStyle = "#aa4614";
+    ctx.strokeRect(remove.x, remove.y, remove.width, remove.height);
+    ctx.fillStyle = "#d5803a";
+    ctx.fillRect(remove.x, remove.y, remove.width, remove.height);
+
+    ctx.strokeStyle = "#2356ba";
+    ctx.fillStyle = "#2356ba";
+    ctx.globalAlpha = pulse * .2;
+    ctx.fillRect(add.x, add.y, add.width, add.height);
+    ctx.globalAlpha = pulse;
+    ctx.setLineDash([5 / scale, 3 / scale]);
+    ctx.strokeRect(add.x, add.y, add.width, add.height);
+    ctx.restore();
   }
 
   private drawTank(id: number, x: number, y: number, angle: number, hp: number, respawnMs: number, scale: number) {

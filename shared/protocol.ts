@@ -13,12 +13,16 @@ export const PHYSICS = {
   shotSpeed: 340, shotRadius: 3, muzzleOffset: 19, reloadMs: 550,
   spawnReloadMs: 250, shotAgeMs: 2_200, shotBounces: 2,
 } as const;
-export const MAP_RULES = { initialWidth: 960, initialHeight: 496, tanksPerStage: 5, growWidth: 192, growHeight: 96 } as const;
+export const MAP_RULES = {
+  initialWidth: 1080, initialHeight: 560, tanksPerStage: 5, growWidth: 192, growHeight: 96,
+  wallShiftIntervalMs: 10_000, wallWarningMs: 3_000,
+} as const;
 export const BOT_LIMITS = { memoryBytes: 2 * 1024 * 1024, stackBytes: 128 * 1024, loadMs: 45, decisionMs: 3, validationMs: 20 } as const;
 
 export interface Point { x: number; y: number }
 export interface Wall extends Point { width: number; height: number }
-export interface ArenaMap { width: number; height: number; revision: number; walls: Wall[] }
+export interface ArenaMap { width: number; height: number; stage: number; revision: number; walls: Wall[] }
+export interface WallChangeNotice { remove: Wall; add: Wall; remainingMs: number }
 
 export type Direction = -1 | 0 | 1;
 export interface Action { move: Direction; turn: Direction; fire: boolean }
@@ -38,12 +42,13 @@ export function decodeDecision(decision: number): Action & { cooling: boolean } 
 
 export interface BotTank extends Point { id: number; angle: number; hp: number }
 export interface BotShot extends Point { angle: number; ownerId: number }
-export interface BotWorld { map: ArenaMap; tanks: BotTank[]; shots: BotShot[] }
+export interface BotWorld { map: ArenaMap; tanks: BotTank[]; shots: BotShot[]; wallChange?: WallChangeNotice }
 export interface BotState {
   self: BotTank;
   enemies: BotTank[];
   bullets: BotShot[];
   map: ArenaMap;
+  wallChange?: WallChangeNotice;
 }
 
 export interface Account { id: number; username: string; color: string }
@@ -96,6 +101,7 @@ export interface ArenaFrame {
   shots: ShotFrame[];
   shotEvents?: ShotEvent[];
   repositionedAtMs?: number;
+  wallChange?: WallChangeNotice;
 }
 
 export function frameTime(frame: ArenaFrame) { return (frame.round - 1) * ROUND_MS + frame.elapsedMs; }

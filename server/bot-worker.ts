@@ -103,7 +103,7 @@ process.on("message", (raw: BotRequest) => {
             instances.set(id, instance);
           }
           const action = instance.run({ self, enemies: raw.world.tanks.filter(tank => tank.id !== id),
-            bullets: raw.world.shots, map: raw.world.map }, BOT_LIMITS.decisionMs);
+            bullets: raw.world.shots, map: raw.world.map, wallChange: raw.world.wallChange }, BOT_LIMITS.decisionMs);
           if (action) response.actions.push([id, action]);
         } catch { /* An isolated bot failure leaves that tank idle for this decision. */ }
       }

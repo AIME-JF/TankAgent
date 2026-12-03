@@ -2,7 +2,8 @@ import {
   DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, encodeDecision, IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
   type Action, type ArenaFrame, type ArenaMap, type BotWorld, type Point, type ShotEvent, type ShotEventKind,
 } from "../shared/protocol.js";
-import { circleContact, CONTACT_EPSILON, expandMap, includeContact, initialMap, mapContact, obstructed } from "./map.js";
+import { applyWallShift, circleContact, CONTACT_EPSILON, expandMap, includeContact, initialMap, mapContact,
+  obstructed, planWallShift, resizeMapToStage, type WallShift } from "./map.js";
 
 export const STEP_MS = PHYSICS.stepMs;
 const { moveSpeed, turnSpeed, shotSpeed, shotRadius, reloadMs, shotAgeMs, shotBounces, hitPoints, tankRadius } = PHYSICS;
@@ -49,12 +50,15 @@ interface DuelSample {
   points: [Point, Point];
 }
 
+interface ScheduledWallShift { shift: WallShift; applyAtMs: number }
+
 export interface PersistedArena {
-  map: ArenaMap;
+  map: Omit<ArenaMap, "stage"> & { stage?: number };
   elapsedMs: number;
   tanks: Tank[];
   shots: Shot[];
   nextShotId: number;
+  pendingWallShift?: ScheduledWallShift;
 }
 
 function distanceSquared(a: Point, b: Point) {
@@ -128,13 +132,15 @@ export class Arena {
   private elapsedMs: number;
   private duel?: DuelWatch;
   private repositionedAtMs?: number;
+  private pendingWallShift?: ScheduledWallShift;
   map: ArenaMap;
 
   constructor(saved?: PersistedArena) {
-    this.map = saved?.map ?? initialMap();
+    this.map = saved ? { ...saved.map, stage: saved.map.stage ?? saved.map.revision } : initialMap();
     this.elapsedMs = saved?.elapsedMs ?? 0;
     this.nextShotId = saved?.nextShotId ?? 1;
     this.shots = saved?.shots ?? [];
+    this.pendingWallShift = saved?.pendingWallShift;
     for (const tank of saved?.tanks ?? []) this.tanks.set(tank.id, tank);
   }
 
@@ -175,7 +181,14 @@ export class Arena {
   }
 
   save(): PersistedArena {
-    return { map: this.map, elapsedMs: this.elapsedMs, tanks: [...this.tanks.values()], shots: this.shots, nextShotId: this.nextShotId };
+    return { map: this.map, elapsedMs: this.elapsedMs, tanks: [...this.tanks.values()], shots: this.shots,
+      nextShotId: this.nextShotId, pendingWallShift: this.pendingWallShift };
+  }
+
+  private wallChange() {
+    const pending = this.pendingWallShift;
+    if (!pending) return;
+    return { remove: pending.shift.remove, add: pending.shift.add, remainingMs: pending.applyAtMs - this.elapsedMs };
   }
 
   frame(sinceMs?: number): ArenaFrame {
@@ -190,6 +203,7 @@ export class Arena {
         return frame;
       }),
       shots: this.shots.map(s => [s.id, Math.round(s.x), Math.round(s.y)]),
+      wallChange: this.wallChange(),
       ...(shotEvents.length ? { shotEvents } : {}),
       ...(this.repositionedAtMs === undefined ? {} : { repositionedAtMs: this.repositionedAtMs }),
     };
@@ -200,10 +214,12 @@ export class Arena {
       map: this.map,
       tanks: [...this.tanks.values()].filter(tank => tank.hp > 0).map(({ id, x, y, angle, hp }) => ({ id, x, y, angle, hp })),
       shots: this.shots.map(s => ({ x: s.x, y: s.y, angle: Math.atan2(s.vy, s.vx), ownerId: s.ownerId })),
+      wallChange: this.wallChange(),
     };
   }
 
   step(strategyVersion?: (id: number) => number | undefined) {
+    const before = this.elapsedMs;
     const playingRound = this.round;
     const victims: number[] = [];
     const credited: KillCredit[] = [];
@@ -231,14 +247,45 @@ export class Arena {
       if (this.shotEvents[0]?.[1] < cutoff) this.shotEvents = this.shotEvents.filter(event => event[1] >= cutoff);
     }
     const closed = this.round !== playingRound;
-    const mapChanged = closed && this.growIfNeeded();
-    return { playingRound, participants, closed, mapChanged, victims, credited, repositioned };
+    const terrainChange = this.advanceTerrain(before, closed);
+    const mapChanged = terrainChange === "map";
+    if (mapChanged) this.moves.clear();
+    return { playingRound, participants, closed, mapChanged, wallWarningChanged: terrainChange === "warning", victims, credited, repositioned };
   }
+
+  private advanceTerrain(before: number, closed: boolean) {
+    if (closed && this.growIfNeeded()) {
+      this.pendingWallShift = undefined;
+      return "map";
+    }
+    if (before === this.elapsedMs) return;
+
+    const pending = this.pendingWallShift;
+    if (pending) {
+      if (this.elapsedMs < pending.applyAtMs) return;
+      this.pendingWallShift = undefined;
+      const map = applyWallShift(this.map, pending.shift, this.occupants());
+      if (!map) return "warning";
+      this.map = map;
+      return "map";
+    }
+
+    const interval = MAP_RULES.wallShiftIntervalMs;
+    if (Math.floor(before / interval) === Math.floor(this.elapsedMs / interval)) return;
+    const shift = planWallShift(this.map, this.occupants());
+    if (!shift) return;
+    this.pendingWallShift = { shift, applyAtMs: this.elapsedMs + MAP_RULES.wallWarningMs };
+    return "warning";
+  }
+
+  private occupants() { return [...this.tanks.values(), ...this.shots]; }
 
   private growIfNeeded() {
     const desired = Math.max(1, Math.ceil(this.entrants / MAP_RULES.tanksPerStage));
-    if (desired <= this.map.revision) return false;
-    this.map = expandMap(this.map, [...this.tanks.values(), ...this.shots]);
+    const sized = resizeMapToStage(this.map);
+    const next = desired > sized.stage ? expandMap(sized, this.occupants()) : sized;
+    if (next === this.map) return false;
+    this.map = next;
     return true;
   }
 

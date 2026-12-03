@@ -1,8 +1,16 @@
 import { MAP_RULES, PHYSICS, type ArenaMap, type Point, type Wall } from "../shared/protocol.js";
 
+const WALL_MARGIN = 36;
+const WALL_CLEARANCE = PHYSICS.tankRadius * 2 + 4;
+const WALL_SHIFT_GRID = 24;
+const WALL_SHIFT_ATTEMPTS = 64;
+const WALL_SHIFT_CONNECTIVITY_CHECKS = 4;
+
+export interface WallShift { index: number; remove: Wall; add: Wall }
+
 export function initialMap(): ArenaMap {
   return {
-    width: MAP_RULES.initialWidth, height: MAP_RULES.initialHeight, revision: 1,
+    width: MAP_RULES.initialWidth, height: MAP_RULES.initialHeight, stage: 1, revision: 1,
     walls: [
       { x: 148, y: 0, width: 12, height: 153 },
       { x: 148, y: 147, width: 194, height: 12 },
@@ -23,10 +31,34 @@ export function initialMap(): ArenaMap {
   };
 }
 
+export function resizeMapToStage(map: ArenaMap): ArenaMap {
+  const width = Math.max(map.width, MAP_RULES.initialWidth + (map.stage - 1) * MAP_RULES.growWidth);
+  const height = Math.max(map.height, MAP_RULES.initialHeight + (map.stage - 1) * MAP_RULES.growHeight);
+  return width === map.width && height === map.height ? map : { ...map, width, height, revision: map.revision + 1 };
+}
+
 function touches(wall: Wall, x: number, y: number, radius: number) {
   const dx = x - Math.max(wall.x, Math.min(x, wall.x + wall.width));
   const dy = y - Math.max(wall.y, Math.min(y, wall.y + wall.height));
   return dx * dx + dy * dy <= radius * radius;
+}
+
+function interior(wall: Wall, width: number, height: number) {
+  return wall.x >= WALL_MARGIN && wall.y >= WALL_MARGIN && wall.x + wall.width <= width - WALL_MARGIN
+    && wall.y + wall.height <= height - WALL_MARGIN;
+}
+
+function occupied(wall: Wall, occupants: readonly Point[]) {
+  return occupants.some(({ x, y }) => touches(wall, x, y, WALL_MARGIN));
+}
+
+function separated(a: Wall, b: Wall, gap: number) {
+  return a.x + a.width + gap <= b.x || b.x + b.width + gap <= a.x
+    || a.y + a.height + gap <= b.y || b.y + b.height + gap <= a.y;
+}
+
+function sameWall(a: Wall, b: Wall) {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
 export function obstructed(map: ArenaMap, x: number, y: number, radius: number) {
@@ -146,7 +178,8 @@ function connected(map: ArenaMap) {
 
 export function expandMap(current: ArenaMap, occupants: Point[]): ArenaMap {
   const { width, height, revision } = current;
-  const map = { width: width + MAP_RULES.growWidth, height: height + MAP_RULES.growHeight, revision: revision + 1, walls: [...current.walls] };
+  const map = { width: width + MAP_RULES.growWidth, height: height + MAP_RULES.growHeight,
+    stage: current.stage + 1, revision: revision + 1, walls: [...current.walls] };
   const newWalls = [
     { x: width + 82, y: 116, width: 12, height: 112 },
     { x: width + 102, y: height - 80, width: 90, height: 12 },
@@ -160,20 +193,56 @@ export function expandMap(current: ArenaMap, occupants: Point[]): ArenaMap {
   for (let offset = 0; offset < current.walls.length; offset++) {
     const index = (offset + revision * 5) % current.walls.length;
     const previous = current.walls[index];
-    const margin = 36;
-    if (previous.x < margin || previous.y < margin || previous.x + previous.width > width - margin
-      || previous.y + previous.height > height - margin) continue;
+    if (!interior(previous, width, height)) continue;
     const next = {
       x: previous.x + (previous.width - previous.height) / 2,
       y: previous.y + (previous.height - previous.width) / 2,
       width: previous.height, height: previous.width,
     };
-    if (next.x < margin || next.y < margin || next.x + next.width > width - margin
-      || next.y + next.height > height - margin) continue;
-    if (occupants.some(({ x, y }) => touches(previous, x, y, margin) || touches(next, x, y, margin))) continue;
+    if (!interior(next, width, height) || occupied(previous, occupants) || occupied(next, occupants)) continue;
     map.walls[index] = next;
     if (connected(map)) break;
     map.walls[index] = previous;
   }
   return map;
+}
+
+function candidateMap(map: ArenaMap, shift: WallShift, occupants: readonly Point[]) {
+  const { index, remove, add } = shift;
+  const previous = map.walls[index];
+  if (!previous || !sameWall(previous, remove) || !interior(remove, map.width, map.height)
+    || !interior(add, map.width, map.height) || !separated(remove, add, WALL_CLEARANCE)
+    || occupied(remove, occupants) || occupied(add, occupants)) return;
+  if (map.walls.some((wall, at) => at !== index && !separated(wall, add, WALL_CLEARANCE))) return;
+
+  const walls = [...map.walls];
+  walls[index] = add;
+  return { ...map, walls, revision: map.revision + 1 };
+}
+
+export function applyWallShift(map: ArenaMap, shift: WallShift, occupants: readonly Point[]) {
+  const candidate = candidateMap(map, shift, occupants);
+  return candidate && connected(candidate) ? candidate : undefined;
+}
+
+export function planWallShift(map: ArenaMap, occupants: readonly Point[]): WallShift | undefined {
+  const choices = map.walls.flatMap((wall, index) => interior(wall, map.width, map.height) && !occupied(wall, occupants)
+    ? [{ remove: wall, index }] : []);
+  if (!choices.length) return;
+
+  let connectivityChecks = 0;
+  for (let attempt = 0; attempt < WALL_SHIFT_ATTEMPTS && connectivityChecks < WALL_SHIFT_CONNECTIVITY_CHECKS; attempt++) {
+    const { remove, index } = choices[Math.floor(Math.random() * choices.length)];
+    const [width, height] = Math.random() < .5 ? [remove.width, remove.height] : [remove.height, remove.width];
+    const columns = Math.floor((map.width - width - WALL_MARGIN * 2) / WALL_SHIFT_GRID) + 1;
+    const rows = Math.floor((map.height - height - WALL_MARGIN * 2) / WALL_SHIFT_GRID) + 1;
+    if (columns <= 0 || rows <= 0) continue;
+    const add = { x: WALL_MARGIN + Math.floor(Math.random() * columns) * WALL_SHIFT_GRID,
+      y: WALL_MARGIN + Math.floor(Math.random() * rows) * WALL_SHIFT_GRID, width, height };
+    const shift = { index, remove, add };
+    const candidate = candidateMap(map, shift, occupants);
+    if (!candidate) continue;
+    connectivityChecks++;
+    if (connected(candidate)) return shift;
+  }
 }
