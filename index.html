@@ -36,7 +36,7 @@
             <div class="board-actions"><span id="tank-count">0 辆在场</span><button id="fullscreen" class="button button-small board-fullscreen" type="button">全屏</button></div>
           </div>
           <div class="canvas-zone">
-            <canvas id="arena" aria-label="俯视迷宫中坦克的位置和移动轨迹"></canvas>
+            <canvas id="arena" aria-label="俯视迷宫中的坦克，点击坦克可查看决策"></canvas>
           </div>
           <div class="board-foot">
             <span class="board-mode">自由混战</span>
@@ -55,6 +55,27 @@
             </table>
           </div>
           <div class="score-foot">场均按已结算场次计算</div>
+          <section class="tank-inspector" aria-labelledby="tank-inspector-title">
+            <div class="inspector-head">
+              <h2 id="tank-inspector-title">坦克决策</h2>
+              <button type="button" id="inspect-own" class="button button-small" hidden>看我的坦克</button>
+            </div>
+            <p id="inspected-name" class="inspected-name" hidden></p>
+            <p id="decision-status" class="inspector-note">点地图上的坦克或击杀榜里的玩家查看。</p>
+            <dl id="decision-actions" class="decision-actions" hidden>
+              <div><dt>移动</dt><dd id="decision-move"></dd></div>
+              <div><dt>转向</dt><dd id="decision-turn"></dd></div>
+              <div><dt>开火</dt><dd id="decision-fire"></dd></div>
+            </dl>
+            <div id="strategy-comparison" class="strategy-comparison" hidden>
+              <h3>策略表现</h3>
+              <table class="strategy-table" aria-label="当前和上一版策略表现" id="strategy-table" hidden>
+                <thead><tr><th scope="col">版本</th><th scope="col">击杀</th><th scope="col">实战</th><th scope="col">每 2 分钟击杀</th></tr></thead>
+                <tbody id="strategy-rows"></tbody>
+              </table>
+              <p id="strategy-stats-note" class="inspector-note"></p>
+            </div>
+          </section>
         </aside>
       </div>
 
@@ -73,7 +94,7 @@
         <div><dt>参赛</dt><dd>登录后点击「创建坦克」，提交 JavaScript 策略来控制你的坦克。编辑器里有可直接使用的示例。</dd></div>
         <div><dt>比赛</dt><dd>至少两台坦克在场时开始计时，每场 <span id="rules-minutes"></span> 分钟。人数不足会暂停，凑齐后继续。</dd></div>
         <div><dt>复活</dt><dd>击毁对手记一次击杀。坦克被击毁后 <span id="rules-respawn"></span> 秒自动复活，退出登录后仍会参赛。</dd></div>
-        <div><dt>僵局</dt><dd>双车对战时，如果双方 <span id="rules-stalemate"></span> 秒都只在小范围内活动且没有受伤，赛场会让双方重新布阵。</dd></div>
+        <div><dt>僵局</dt><dd>双车对战时，如果连续 <span id="rules-stalemate"></span> 秒没有有效交战，双方都困在小范围，或一台停住、另一台在附近反复绕行，赛场会让双方重新布阵。</dd></div>
       </dl>
       <form method="dialog" class="rules-actions"><button class="button button-primary" type="submit" autofocus>开始观战</button></form>
     </dialog>
@@ -142,6 +163,9 @@
       </section>
       <section id="admin-rounds" aria-label="轮次战绩" hidden>
         <p class="admin-detail">清除已结算场次会扣除该场计入的击杀和参赛场次。</p>
+        <div class="admin-tools" id="admin-reset-controls" hidden>
+          <button type="button" id="admin-reset-arena" class="button button-small button-danger">一键重置赛局</button>
+        </div>
         <div class="admin-table"><table>
           <thead><tr><th scope="col">比赛</th><th scope="col">参赛坦克</th><th scope="col">击杀</th><th scope="col">操作</th></tr></thead>
           <tbody id="admin-round-rows"></tbody>

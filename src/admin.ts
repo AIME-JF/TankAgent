@@ -18,6 +18,7 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
   const search = byId<HTMLInputElement>("admin-search");
   const previous = byId<HTMLButtonElement>("admin-previous");
   const next = byId<HTMLButtonElement>("admin-next");
+  const reset = byId<HTMLButtonElement>("admin-reset-arena");
   let tab: "players" | "rounds" = "players";
   let searchQuery = "";
   let cursors: (number | null)[] = [null];
@@ -28,6 +29,7 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
   function controls(loading: boolean) {
     previous.disabled = loading || mutating || cursors.length === 1;
     next.disabled = loading || mutating || nextCursor === null;
+    reset.disabled = mutating;
   }
 
   function empty(tbody: HTMLTableSectionElement, text: string) {
@@ -46,7 +48,7 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
     cell.append(button);
   }
 
-  async function mutate(path: string, method: "PUT" | "DELETE", confirmation: string, success: string, payload?: unknown) {
+  async function mutate(path: string, method: "POST" | "PUT" | "DELETE", confirmation: string, success: string, payload?: unknown) {
     if (mutating || !window.confirm(confirmation)) return;
     mutating = true;
     controls(false);
@@ -175,12 +177,19 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
   byId("admin-button").addEventListener("click", () => {
     const role = currentAccount()?.role;
     if (!role || role === "player") return;
+    byId("admin-reset-controls").hidden = role !== "owner";
     byId("admin-role").textContent = roleNames[role];
     if (!dialog.open) dialog.showModal();
     choose("players");
   });
   byId("admin-players-tab").addEventListener("click", () => choose("players"));
   byId("admin-rounds-tab").addEventListener("click", () => choose("rounds"));
+  reset.addEventListener("click", () => {
+    if (currentAccount()?.role !== "owner") return;
+    void mutate("/api/admin/arena/reset", "POST",
+      "重置整个赛局？历史和当前场的战绩将永久清除，排行榜归零，比赛从第 1 场开始，在场坦克重新出生。账号、坦克策略和管理权限会保留。",
+      "赛局已重置，现从第 1 场开始。", { confirm: true });
+  });
   byId<HTMLFormElement>("admin-search-form").addEventListener("submit", event => {
     event.preventDefault();
     searchQuery = search.value.trim();
@@ -196,4 +205,9 @@ export function installAdminPanel({ byId, request, message, errorText, currentAc
     cursors.pop();
     void load();
   });
+  return () => {
+    if (tab !== "rounds") return;
+    cursors = [null];
+    if (dialog.open && !mutating) void load();
+  };
 }

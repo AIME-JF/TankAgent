@@ -1,11 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { AdminPlayer, RoundResult, Score, SessionAccount, TankProfile } from "../shared/protocol.js";
-import type { PersistedArena } from "./arena.js";
+import type { AdminPlayer, RoundResult, Score, SessionAccount, StrategyComparison, StrategyStats, TankProfile } from "../shared/protocol.js";
+import type { KillCredit, PersistedArena } from "./arena.js";
 
 export interface User extends SessionAccount { passwordHash: string | null; hasFeishu: number }
-export interface Program { id: number; code: string }
+export interface Program { id: number; code: string; version: number }
+export interface StrategyTime { id: number; version: number; playedMs: number }
 
 const colors = ["#b53733", "#237b52", "#295ca6", "#9b5b15", "#754697", "#007d80", "#ae3961", "#555777"];
 const scoreColumns = `
@@ -45,7 +46,7 @@ export class Store {
         finished_kills INTEGER NOT NULL DEFAULT 0, rounds INTEGER NOT NULL DEFAULT 0,
         joined_round INTEGER NOT NULL DEFAULT 0,
         tank_name TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT 'full',
-        removed INTEGER NOT NULL DEFAULT 0
+        removed INTEGER NOT NULL DEFAULT 0, strategy_version INTEGER NOT NULL DEFAULT 1
       );
       CREATE TABLE IF NOT EXISTS arena_state (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS round_results (
@@ -53,6 +54,13 @@ export class Store {
         PRIMARY KEY (round, user_id)
       );
       CREATE INDEX IF NOT EXISTS round_results_user ON round_results(user_id);
+      CREATE TABLE IF NOT EXISTS strategy_rounds (
+        user_id INTEGER NOT NULL REFERENCES tanks(user_id) ON DELETE CASCADE,
+        version INTEGER NOT NULL, round INTEGER NOT NULL,
+        played_ms INTEGER NOT NULL DEFAULT 0, kills INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, version, round)
+      );
+      CREATE INDEX IF NOT EXISTS strategy_rounds_round ON strategy_rounds(round);
     `);
     this.transaction(() => {
       const users = new Set(this.db.prepare("PRAGMA table_info(users)").all().map(row => row.name));
@@ -61,6 +69,7 @@ export class Store {
       if (!tanks.has("tank_name")) this.db.exec("ALTER TABLE tanks ADD COLUMN tank_name TEXT NOT NULL DEFAULT ''");
       if (!tanks.has("label")) this.db.exec("ALTER TABLE tanks ADD COLUMN label TEXT NOT NULL DEFAULT 'full'");
       if (!tanks.has("removed")) this.db.exec("ALTER TABLE tanks ADD COLUMN removed INTEGER NOT NULL DEFAULT 0");
+      if (!tanks.has("strategy_version")) this.db.exec("ALTER TABLE tanks ADD COLUMN strategy_version INTEGER NOT NULL DEFAULT 1");
     });
   }
 
@@ -138,7 +147,7 @@ export class Store {
   }
 
   listPrograms() {
-    return this.db.prepare("SELECT user_id AS id, code FROM tanks WHERE active = 1").all() as unknown as Program[];
+    return this.db.prepare("SELECT user_id AS id, code, strategy_version AS version FROM tanks WHERE active = 1").all() as unknown as Program[];
   }
 
   tankProfile(id: number): TankProfile | null {
@@ -169,6 +178,18 @@ export class Store {
     return row ? toScore(row) : null;
   }
 
+  strategyComparison(id: number): StrategyComparison | null {
+    const tank = this.db.prepare("SELECT strategy_version AS version FROM tanks WHERE user_id = ? AND removed = 0")
+      .get(id) as { version: number } | undefined;
+    if (!tank) return null;
+    const rows = this.db.prepare(`
+      SELECT version, sum(played_ms) AS playedMs, sum(kills) AS kills
+      FROM strategy_rounds WHERE user_id = ? AND version BETWEEN ? AND ? GROUP BY version
+    `).all(id, tank.version - 1, tank.version) as unknown as StrategyStats[];
+    const stats = (version: number) => rows.find(row => row.version === version) ?? { version, playedMs: 0, kills: 0 };
+    return { current: stats(tank.version), previous: tank.version > 1 ? stats(tank.version - 1) : null };
+  }
+
   arenaState() {
     const row = this.db.prepare("SELECT snapshot FROM arena_state WHERE id = 1").get() as { snapshot: string } | undefined;
     return row ? JSON.parse(row.snapshot) as PersistedArena : undefined;
@@ -180,11 +201,14 @@ export class Store {
   }
 
   saveTank(id: number, tank: Omit<TankProfile, "active">) {
-    this.db.prepare(`
+    const saved = this.db.prepare(`
       INSERT INTO tanks (user_id, code, active, tank_name, label) VALUES (?, ?, 1, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET code = excluded.code, active = 1, removed = 0,
-        tank_name = excluded.tank_name, label = excluded.label
-    `).run(id, tank.code, tank.tankName, tank.label);
+        tank_name = excluded.tank_name, label = excluded.label,
+        strategy_version = tanks.strategy_version + (tanks.code <> excluded.code)
+      RETURNING strategy_version AS version
+    `).get(id, tank.code, tank.tankName, tank.label) as { version: number };
+    return saved.version;
   }
 
   detachTank(id: number, remove: boolean) {
@@ -232,15 +256,44 @@ export class Store {
           total_kills = total_kills - r.kills, finished_kills = finished_kills - r.kills, rounds = rounds - 1
         FROM round_results r WHERE r.round = ? AND r.user_id = t.user_id
       `).run(round);
+      this.db.prepare("DELETE FROM strategy_rounds WHERE round = ?").run(round);
       return this.db.prepare("DELETE FROM round_results WHERE round = ?").run(round).changes > 0;
     });
   }
 
-  settle(round: number, joined: number[], credited: number[], closed: boolean) {
+  resetRounds(snapshot: PersistedArena) {
+    this.transaction(() => {
+      this.db.exec(`
+        DELETE FROM round_results;
+        DELETE FROM strategy_rounds;
+        UPDATE tanks SET total_kills = 0, round_kills = 0, finished_kills = 0, rounds = 0, joined_round = 0;
+      `);
+      this.saveArena(snapshot);
+    });
+  }
+
+  private strategyActivityStatement() {
+    return this.db.prepare(`
+      INSERT INTO strategy_rounds (user_id, version, round, played_ms, kills) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, version, round) DO UPDATE SET
+        played_ms = played_ms + excluded.played_ms, kills = kills + excluded.kills
+    `);
+  }
+
+  recordStrategyTime(round: number, activity: Iterable<StrategyTime>) {
+    const record = this.strategyActivityStatement();
+    for (const { id, version, playedMs } of activity) record.run(id, version, round, playedMs, 0);
+  }
+
+  settle(round: number, joined: number[], credited: KillCredit[], closed: boolean) {
     const mark = this.db.prepare("UPDATE tanks SET joined_round = ? WHERE user_id = ? AND joined_round <> ?");
     const award = this.db.prepare("UPDATE tanks SET total_kills = total_kills + 1, round_kills = round_kills + 1 WHERE user_id = ?");
     for (const id of joined) mark.run(round, id, round);
-    for (const id of credited) award.run(id);
+    const record = this.strategyActivityStatement();
+    for (const { id, version } of credited) {
+      award.run(id);
+      if (version !== undefined) record.run(id, version, round, 0, 1);
+    }
     if (closed) {
       this.db.prepare("INSERT INTO round_results (round, user_id, kills) SELECT ?, user_id, round_kills FROM tanks WHERE joined_round = ?")
         .run(round, round);

@@ -24,6 +24,18 @@ export type Direction = -1 | 0 | 1;
 export interface Action { move: Direction; turn: Direction; fire: boolean }
 export const IDLE: Readonly<Action> = { move: 0, turn: 0, fire: false };
 
+const ACTION_COUNT = 18;
+
+export function encodeDecision(action: Action, cooling: boolean) {
+  return (action.move + 1) * 6 + (action.turn + 1) * 2 + Number(action.fire) + (cooling ? ACTION_COUNT : 0);
+}
+
+export function decodeDecision(decision: number): Action & { cooling: boolean } {
+  const action = decision % ACTION_COUNT;
+  return { move: (Math.floor(action / 6) - 1) as Direction, turn: (Math.floor((action % 6) / 2) - 1) as Direction,
+    fire: action % 2 === 1, cooling: decision >= ACTION_COUNT };
+}
+
 export interface BotTank extends Point { id: number; angle: number; hp: number }
 export interface BotShot extends Point { angle: number; ownerId: number }
 export interface BotWorld { map: ArenaMap; tanks: BotTank[]; shots: BotShot[] }
@@ -57,6 +69,8 @@ export interface AdminPlayer extends SessionAccount {
   active: boolean;
 }
 export interface RoundResult { round: number; participants: number; kills: number }
+export interface StrategyStats { version: number; playedMs: number; kills: number }
+export interface StrategyComparison { current: StrategyStats; previous: StrategyStats | null }
 export interface Score extends Account {
   active: boolean;
   tankName: string | null;
@@ -67,7 +81,7 @@ export interface Score extends Account {
   finishedKills: number;
 }
 
-export type TankFrame = [id: number, x: number, y: number, angle: number, hp: number, respawnMs: number];
+export type TankFrame = [id: number, x: number, y: number, angle: number, hp: number, respawnMs: number, decision?: number];
 export type ShotFrame = [id: number, x: number, y: number];
 export const SHOT_EVENT = { launch: 0, bounce: 1, end: 2 } as const;
 export type ShotEventKind = typeof SHOT_EVENT[keyof typeof SHOT_EVENT];
@@ -87,4 +101,4 @@ export interface ArenaFrame {
 export function frameTime(frame: ArenaFrame) { return (frame.round - 1) * ROUND_MS + frame.elapsedMs; }
 
 export type ServerMessage = ArenaFrame | { type: "map"; map: ArenaMap }
-  | { type: "scores"; scores: Score[] } | { type: "player-deleted" };
+  | { type: "scores"; scores: Score[] } | { type: "player-deleted" } | { type: "arena-reset" };

@@ -1,14 +1,15 @@
 import "./styles.css";
 import {
-  DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
-  type ArenaFrame, type ArenaMap, type AuthSession, type Score, type ServerMessage, type SessionAccount, type TankDetails,
+  decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH, PHYSICS, RESPAWN_MS, ROUND_MS,
+  type ArenaFrame, type ArenaMap, type AuthSession, type Score, type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
 } from "../shared/protocol.js";
 import { installAdminPanel } from "./admin.js";
 import { ArenaView } from "./arena-view.js";
 import { example, guide } from "./bot-guide.js";
 
 function byId<T extends HTMLElement = HTMLElement>(id: string) { return document.getElementById(id) as T; }
-const view = new ArenaView(byId<HTMLCanvasElement>("arena"));
+const canvas = byId<HTMLCanvasElement>("arena");
+const view = new ArenaView(canvas);
 const auth = byId<HTMLDialogElement>("auth");
 const linkDialog = byId<HTMLDialogElement>("feishu-link-dialog");
 const editor = byId<HTMLDialogElement>("editor");
@@ -36,6 +37,15 @@ let scores: Score[] = [];
 let joinAfterLogin = false;
 let guidePrompt = "";
 let openingEditor = false;
+let latestFrame: ArenaFrame | undefined;
+let liveConnected = false;
+let selectedTankId: number | undefined;
+let inspectedTankId: number | undefined;
+let strategyRequest = 0;
+let readingStrategies = false;
+
+const STRATEGY_REFRESH_MS = 5_000;
+const STRATEGY_SAMPLE_MS = 3 * ROUND_MS;
 
 code.maxLength = MAX_CODE_LENGTH;
 tankName.maxLength = MAX_TANK_NAME_LENGTH;
@@ -72,6 +82,99 @@ function average(score: Score | null | undefined) {
   return score?.rounds ? (score.finishedKills / score.rounds).toFixed(2) : "—";
 }
 
+function clockTime(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function text(id: string, value: string) {
+  const node = byId(id);
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function paintDecision() {
+  const tank = latestFrame?.tanks.find(tank => tank[0] === inspectedTankId);
+  const decision = tank?.[6];
+  let status = "";
+  if (inspectedTankId === undefined) status = "点地图上的坦克或击杀榜里的玩家查看。";
+  else if (!liveConnected || !latestFrame) status = "等待实时观战连接。";
+  else if (!tank) status = "这台坦克目前不在场。";
+  else if (!tank[4]) status = `复活倒计时 ${(tank[5] / 1000).toFixed(1)} 秒`;
+  else if (!latestFrame.running) status = "等待对手入场，策略暂未运行。";
+  else if (decision === undefined) status = "正在等待有效决策。";
+
+  byId("decision-actions").hidden = !!status;
+  if (!status && decision !== undefined) {
+    const action = decodeDecision(decision);
+    text("decision-move", ["倒车", "停止", "前进"][action.move + 1]);
+    text("decision-turn", ["左转", "保持方向", "右转"][action.turn + 1]);
+    text("decision-fire", action.fire ? "尝试开火" : "未请求");
+    status = action.cooling ? "炮管冷却中" : "";
+  }
+  message("decision-status", status);
+}
+
+function paintStrategyComparison(comparison: StrategyComparison) {
+  const versions = comparison.previous ? [comparison.current, comparison.previous] : [comparison.current];
+  const tbody = byId<HTMLTableSectionElement>("strategy-rows");
+  tbody.replaceChildren();
+  for (const [index, version] of versions.entries()) {
+    const row = tbody.insertRow();
+    row.insertCell().textContent = `${index ? "上一版" : "当前版"} v${version.version}`;
+    row.insertCell().textContent = String(version.kills);
+    row.insertCell().textContent = clockTime(version.playedMs);
+    row.insertCell().textContent = version.playedMs ? (version.kills * ROUND_MS / version.playedMs).toFixed(2) : "—";
+  }
+  byId("strategy-table").hidden = false;
+  const smallSamples = versions.filter(version => version.playedMs < STRATEGY_SAMPLE_MS);
+  message("strategy-stats-note", smallSamples.length
+    ? `${smallSamples.map(version => `v${version.version}`).join("、")}实战不足 6 分钟，样本较少。` : "");
+}
+
+async function refreshStrategies(force = false) {
+  const id = inspectedTankId;
+  if (id === undefined || document.hidden || (readingStrategies && !force)) return;
+  const current = ++strategyRequest;
+  readingStrategies = true;
+  try {
+    const result = await request<StrategyComparison>(`/api/arena/tanks/${id}/strategies`);
+    if (current === strategyRequest) paintStrategyComparison(result);
+  } catch (error) {
+    if (current !== strategyRequest) return;
+    byId("strategy-table").hidden = true;
+    message("strategy-stats-note", errorText(error));
+  } finally {
+    if (current === strategyRequest) readingStrategies = false;
+  }
+}
+
+function syncTankInspection() {
+  const own = account && (ownTank || scores.some(score => score.id === account?.id)) ? account.id : undefined;
+  const id = selectedTankId ?? own;
+  byId("inspect-own").hidden = own === undefined || id === own;
+  const score = scores.find(score => score.id === id) ?? (id === own ? ownScore : null);
+  const name = id === undefined ? "" : score?.username ?? (id === own ? account?.username : undefined) ?? `坦克 #${id}`;
+  message("inspected-name", score?.tankName ? `${name}（${score.tankName}）` : name);
+  for (const button of ranking.querySelectorAll<HTMLButtonElement>("button[data-tank-id]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.tankId) === id));
+  }
+  if (inspectedTankId === id) return;
+  inspectedTankId = id;
+  view.setInspection(id);
+  paintDecision();
+  strategyRequest++;
+  readingStrategies = false;
+  byId("strategy-comparison").hidden = id === undefined;
+  byId("strategy-table").hidden = true;
+  message("strategy-stats-note", id === undefined ? "" : "正在读取策略表现…");
+  void refreshStrategies();
+}
+
+function inspectTank(id?: number) {
+  selectedTankId = id;
+  syncTankInspection();
+}
+
 function paintAccount() {
   authButton.hidden = !!account;
   logout.hidden = !account;
@@ -89,11 +192,14 @@ function paintAccount() {
     ? `${account.username} · ${isActive ? "参赛中，退出登录也会继续参赛" : "尚未上场"}`
     : "提交 JavaScript 策略，离线后也能继续参赛。";
   join.textContent = ownTank ? "管理坦克" : "创建坦克";
+  syncTankInspection();
 }
 
 function setScores(items: Score[]) {
   scores = items;
   view.setScores(items);
+  const focused = document.activeElement;
+  const focusedTank = focused instanceof HTMLButtonElement && ranking.contains(focused) ? focused.dataset.tankId : undefined;
   ranking.replaceChildren();
   if (!items.length) {
     const cell = ranking.insertRow().insertCell();
@@ -106,8 +212,12 @@ function setScores(items: Score[]) {
     row.dataset.userId = String(item.id);
     row.classList.toggle("your-score", item.id === account?.id);
     const identity = row.insertCell();
-    const name = document.createElement("span");
+    const name = document.createElement("button");
     name.className = "score-name";
+    name.type = "button";
+    name.dataset.tankId = String(item.id);
+    name.setAttribute("aria-label", `查看 ${item.username} 的坦克决策`);
+    name.addEventListener("click", () => inspectTank(item.id));
     const place = document.createElement("span");
     place.className = "score-place";
     place.textContent = String(index + 1).padStart(2, "0");
@@ -122,6 +232,7 @@ function setScores(items: Score[]) {
     usernameLabel.title = item.username;
     name.append(place, swatch, usernameLabel);
     identity.append(name);
+    if (name.dataset.tankId === focusedTank) name.focus({ preventScroll: true });
     for (const amount of [item.totalKills, item.roundKills, item.rounds, average(item)]) {
       row.insertCell().textContent = String(amount);
     }
@@ -135,8 +246,8 @@ function setMap(map: ArenaMap) {
 }
 
 function setFrame(frame: ArenaFrame) {
-  const seconds = Math.floor(frame.elapsedMs / 1000);
-  byId("clock").textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  latestFrame = frame;
+  byId("clock").textContent = clockTime(frame.elapsedMs);
   byId("round").textContent = `第 ${frame.round} 场`;
   const state = byId("match-state");
   state.textContent = frame.running ? "计时中" : frame.elapsedMs ? "已暂停" : frame.entrants ? "等待对手" : "等待入场";
@@ -155,12 +266,15 @@ function setFrame(frame: ArenaFrame) {
   const text = repositionNotice ? "双方已重新布阵" : "";
   if (notice.textContent !== text) notice.textContent = text;
   view.setFrame(frame);
+  paintDecision();
 }
 
 function connection(label: string, online: boolean) {
+  liveConnected = online;
   const status = byId("connection");
   status.textContent = label;
   status.classList.toggle("online", online);
+  paintDecision();
 }
 
 function connect() {
@@ -178,6 +292,12 @@ function connect() {
     if (state.type === "frame") setFrame(state);
     if (state.type === "scores") setScores(state.scores);
     if (state.type === "player-deleted") void checkCurrentSession();
+    if (state.type === "arena-reset") {
+      view.resetMotion();
+      refreshAdminRounds();
+      void refreshStrategies(true);
+      if (account) void loadTank().catch(() => {});
+    }
   };
   stream.onclose = event => {
     connection(event.code === 1013 ? "观战席已满" : "正在重连", false);
@@ -272,6 +392,12 @@ async function openEditor() {
 }
 
 authButton.addEventListener("click", () => { joinAfterLogin = false; openAuth(); });
+canvas.addEventListener("click", event => {
+  const id = view.pickTank(event.clientX, event.clientY);
+  if (id !== undefined) inspectTank(id);
+});
+byId("inspect-own").addEventListener("click", () => inspectTank());
+window.setInterval(() => void refreshStrategies(), STRATEGY_REFRESH_MS);
 join.addEventListener("click", openEditor);
 byId("sign-in-tab").addEventListener("click", () => chooseMode("login"));
 byId("sign-up-tab").addEventListener("click", () => chooseMode("register"));
@@ -407,6 +533,7 @@ async function editTank(method: "PUT" | "DELETE") {
       method === "PUT" ? { code: code.value, tankName: tankName.value, label: tankLabel.value } : undefined);
     ownTank = result.tank;
     ownScore = result.score;
+    if (inspectedTankId === account?.id) void refreshStrategies(true);
     paintAccount();
     editor.close();
     message("notice", method === "PUT" ? "坦克已保存，正在参赛。" : "坦克已退场，历史战绩已保存。");
@@ -427,7 +554,7 @@ fullscreen.addEventListener("click", async () => {
 });
 document.addEventListener("fullscreenchange", () => { fullscreen.textContent = document.fullscreenElement ? "退出全屏" : "全屏"; });
 
-installAdminPanel({ byId, request, message, errorText, currentAccount: () => account, updateTank: loadTank });
+const refreshAdminRounds = installAdminPanel({ byId, request, message, errorText, currentAccount: () => account, updateTank: loadTank });
 
 async function initialize() {
   paintGuide(DEFAULT_MAX_TANKS);

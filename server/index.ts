@@ -9,7 +9,7 @@ import {
 import { Arena, STEP_MS } from "./arena.js";
 import { installAuth } from "./auth.js";
 import { Bots } from "./bots.js";
-import { Store } from "./db.js";
+import { Store, type StrategyTime } from "./db.js";
 
 function setting(name: string, fallback: number, min: number, max: number) {
   const value = Number(process.env[name] ?? fallback);
@@ -27,9 +27,22 @@ const maxSpectators = setting("ARENA_MAX_SPECTATORS", 30, 1, 150);
 const store = new Store(process.env.DATA_DIR || "data", process.env.FEISHU_OWNER_ID?.trim());
 const bots = new Bots();
 const programs = new Map(store.listPrograms().map(program => [program.id, program]));
+const strategyVersion = (id: number) => programs.get(id)?.version;
+const strategyTime = new Map<number, StrategyTime>();
 let arena = new Arena(store.arenaState());
 for (const tank of arena.save().tanks) if (!programs.has(tank.id)) arena.leave(tank.id);
 for (const id of programs.keys()) arena.join(id);
+
+function saveProgress<T>(round: number, change: () => T) {
+  const result = store.transaction(() => {
+    if (strategyTime.size) store.recordStrategyTime(round, strategyTime.values());
+    const result = change();
+    store.saveArena(arena.save());
+    return result;
+  });
+  strategyTime.clear();
+  return result;
+}
 
 const app = express();
 app.disable("x-powered-by");
@@ -74,6 +87,12 @@ function sendScores() { broadcast({ type: "scores", scores: store.leaderboard() 
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, uptimeSeconds: Math.floor((Date.now() - healthySince) / 1000) }));
 app.get("/api/arena", (_req, res) => res.json({ map: arena.map, frame: arena.frame(), scores: store.leaderboard(), maxTanks }));
+app.get("/api/arena/tanks/:id/strategies", (req, res) => {
+  const id = positiveInteger(req.params.id);
+  const comparison = id === undefined ? null : store.strategyComparison(id);
+  if (!comparison) { res.status(404).json({ error: "暂无这个坦克的策略数据。" }); return; }
+  res.json(comparison);
+});
 app.get("/api/tank", (req, res) => {
   const user = account(req);
   if (!user) { res.status(401).json({ error: "请先登录。" }); return; }
@@ -109,14 +128,14 @@ app.put("/api/tank", async (req, res) => {
     if (!arena.has(id) && arena.entrants >= maxTanks) { res.status(409).json({ error: "赛场的参赛名额已满。" }); return; }
     const before = structuredClone(arena.save());
     try {
-      store.transaction(() => {
-        store.saveTank(id, { code, tankName, label: label as TankLabel });
+      const version = saveProgress(arena.round, () => {
+        const version = store.saveTank(id, { code, tankName, label: label as TankLabel });
         arena.join(id);
         arena.resetAction(id);
-        store.saveArena(arena.save());
+        return version;
       });
+      programs.set(id, { id, code, version });
     } catch (error) { arena = new Arena(before); throw error; }
-    programs.set(id, { id, code });
     sendScores();
     res.json({ tank: store.tankProfile(id), score: store.personalScore(id) });
   } finally { editing.delete(id); }
@@ -124,12 +143,9 @@ app.put("/api/tank", async (req, res) => {
 function removeFromArena(id: number, change: () => boolean) {
   const before = structuredClone(arena.save());
   try {
-    const changed = store.transaction(() => {
+    const changed = saveProgress(arena.round, () => {
       if (!change()) return false;
-      if (arena.has(id)) {
-        arena.leave(id);
-        store.saveArena(arena.save());
-      }
+      arena.leave(id);
       return true;
     });
     if (!changed) return false;
@@ -213,6 +229,30 @@ app.delete("/api/admin/rounds/:round", (req, res) => {
   res.json({ ok: true });
 });
 
+app.post("/api/admin/arena/reset", (req, res) => {
+  if (res.locals.role !== "owner") { res.status(403).json({ error: "仅站点所有者可以重置赛局。" }); return; }
+  if (req.body?.confirm !== true) { res.status(400).json({ error: "请确认重置整个赛局。" }); return; }
+  if (editing.size) { res.status(409).json({ error: "有坦克策略正在提交，请稍后重置赛局。" }); return; }
+
+  const next = new Arena();
+  for (const id of programs.keys()) next.join(id);
+  store.resetRounds(next.save());
+  arena = next;
+  strategyTime.clear();
+  bots.close();
+  marked.clear();
+  lastPulse = lastCommit = performance.now();
+  remainder = 0;
+  dirty = false;
+  lastFrame = "";
+  lastFrameTime = undefined;
+  broadcast({ type: "arena-reset" });
+  broadcast({ type: "map", map: arena.map });
+  sendScores();
+  sendFrame();
+  res.json({ ok: true });
+});
+
 app.use("/api", (_req, res) => { res.status(404).json({ error: "接口不存在。" }); });
 app.use(express.static(fileURLToPath(new URL("../web/", import.meta.url)), { etag: true }));
 app.use((error: { status?: number; message?: string }, _req: Request, res: Response, _next: NextFunction) => {
@@ -249,13 +289,20 @@ const simulation = setInterval(() => {
   lastPulse = now;
   while (remainder >= STEP_MS) {
     remainder -= STEP_MS;
-    const change = arena.step();
+    const change = arena.step(strategyVersion);
+    for (const id of change.participants) {
+      const active = strategyTime.get(id);
+      if (active) active.playedMs += STEP_MS;
+      else {
+        const version = strategyVersion(id);
+        if (version !== undefined) strategyTime.set(id, { id, version, playedMs: STEP_MS });
+      }
+    }
     const joined = change.participants.filter(id => !marked.has(id));
     dirty ||= arena.running || arena.save().tanks.some(tank => !tank.hp);
     if (joined.length || change.victims.length || change.closed || change.repositioned) {
-      store.transaction(() => {
+      saveProgress(change.playingRound, () => {
         store.settle(change.playingRound, joined, change.credited, change.closed);
-        store.saveArena(arena.save());
       });
       for (const id of joined) marked.add(id);
       if (change.closed) marked.clear();
@@ -266,7 +313,7 @@ const simulation = setInterval(() => {
     }
   }
   if (dirty && now - lastCommit >= SAVE_INTERVAL_MS) {
-    store.saveArena(arena.save());
+    saveProgress(arena.round, () => {});
     lastCommit = now;
     dirty = false;
   }
@@ -291,7 +338,7 @@ const decisionLoop = setInterval(async () => {
 
 let lastFrame = "";
 let lastFrameTime: number | undefined;
-const liveFeed = setInterval(() => {
+function sendFrame() {
   if (!sockets.clients.size) { lastFrame = ""; lastFrameTime = undefined; return; }
   const frame = arena.frame(lastFrameTime);
   const { shotEvents, ...snapshot } = frame;
@@ -301,7 +348,8 @@ const liveFeed = setInterval(() => {
     lastFrameTime = frameTime(frame);
     sendData(shotEvents ? JSON.stringify(frame) : signature);
   }
-}, OBSERVER_INTERVAL_MS);
+}
+const liveFeed = setInterval(sendFrame, OBSERVER_INTERVAL_MS);
 
 const heartbeat = setInterval(() => {
   for (const client of sockets.clients) {
@@ -320,7 +368,7 @@ function stop() {
   clearInterval(heartbeat);
   for (const client of sockets.clients) client.terminate();
   bots.close();
-  server.close(() => { store.saveArena(arena.save()); store.close(); });
+  server.close(() => { saveProgress(arena.round, () => {}); store.close(); });
 }
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);

@@ -1,5 +1,5 @@
 import {
-  DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
+  DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, encodeDecision, IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
   type Action, type ArenaFrame, type ArenaMap, type BotWorld, type Point, type ShotEvent, type ShotEventKind,
 } from "../shared/protocol.js";
 import { circleContact, CONTACT_EPSILON, expandMap, includeContact, initialMap, mapContact, obstructed } from "./map.js";
@@ -10,6 +10,12 @@ const TAU = 2 * Math.PI;
 const CONTACT_CLEARANCE = 1e-5;
 const SHOT_EVENT_WINDOW_MS = OBSERVER_INTERVAL_MS * 3;
 const DUEL_SAFE_DISTANCE = DUEL_MOVEMENT_RADIUS * 3;
+const DUEL_SAMPLE_MS = 200;
+const DUEL_STATIONARY_SPAN = 14;
+const DUEL_MAX_LOOP_SPAN = 112;
+const DUEL_MIN_LOOP_TRAVEL = 96;
+const DUEL_APPROACH_WINDOW_MS = 4_000;
+const DUEL_THREAT_DISTANCE = tankRadius + shotRadius + 12;
 
 interface Tank extends Point {
   id: number;
@@ -22,15 +28,25 @@ interface Tank extends Point {
 interface Shot extends Point {
   id: number;
   ownerId: number;
+  strategyVersion?: number;
   vx: number;
   vy: number;
   ageMs: number;
   bounces: number;
 }
 
+export interface KillCredit { id: number; version?: number }
+
 interface DuelWatch {
-  sinceMs: number;
-  tanks: { id: number; x: number; y: number; hp: number }[];
+  localSinceMs: number;
+  anchors: { id: number; x: number; y: number; hp: number }[];
+  trajectory: DuelSample[];
+  threatened: boolean;
+}
+
+interface DuelSample {
+  atMs: number;
+  points: [Point, Point];
 }
 
 export interface PersistedArena {
@@ -43,6 +59,49 @@ export interface PersistedArena {
 
 function distanceSquared(a: Point, b: Point) {
   return (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+}
+
+function duelMotion(trajectory: DuelSample[], index: 0 | 1) {
+  const first = trajectory[0].points[index];
+  let previous = first;
+  let minX = first.x;
+  let maxX = first.x;
+  let minY = first.y;
+  let maxY = first.y;
+  let travel = 0;
+  for (let sample = 1; sample < trajectory.length; sample++) {
+    const point = trajectory[sample].points[index];
+    minX = Math.min(minX, point.x);
+    maxX = Math.max(maxX, point.x);
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+    travel += Math.sqrt(distanceSquared(point, previous));
+    previous = point;
+  }
+  const span = Math.max(maxX - minX, maxY - minY);
+  if (span <= DUEL_STATIONARY_SPAN) return "stationary";
+  if (span <= DUEL_MAX_LOOP_SPAN && travel >= Math.max(DUEL_MIN_LOOP_TRAVEL, span * 2)
+    && distanceSquared(first, previous) <= (travel * .35) ** 2) return "looping";
+  return "moving";
+}
+
+function hasPursuitProgress(trajectory: DuelSample[]) {
+  const firstEnd = trajectory[0].atMs + DUEL_APPROACH_WINDOW_MS;
+  const lastStart = trajectory.at(-1)!.atMs - DUEL_APPROACH_WINDOW_MS;
+  let firstDistance = 0;
+  let firstCount = 0;
+  let lastDistance = 0;
+  let lastCount = 0;
+  for (const { atMs, points: [a, b] } of trajectory) {
+    if (atMs <= firstEnd) {
+      firstDistance += Math.sqrt(distanceSquared(a, b));
+      firstCount++;
+    } else if (atMs >= lastStart) {
+      lastDistance += Math.sqrt(distanceSquared(a, b));
+      lastCount++;
+    }
+  }
+  return firstDistance / firstCount - lastDistance / lastCount >= DUEL_MOVEMENT_RADIUS;
 }
 
 function angleWrap(angle: number) {
@@ -123,7 +182,13 @@ export class Arena {
     const shotEvents = sinceMs === undefined ? [] : this.shotEvents.filter(event => event[1] >= sinceMs);
     return {
       type: "frame", round: this.round, elapsedMs: this.elapsedMs % ROUND_MS, entrants: this.entrants, running: this.running,
-      tanks: Array.from(this.tanks.values(), t => [t.id, Math.round(t.x), Math.round(t.y), Math.round(t.angle * 1000) / 1000, t.hp, t.respawnMs]),
+      tanks: Array.from(this.tanks.values(), tank => {
+        const frame: ArenaFrame["tanks"][number] = [tank.id, Math.round(tank.x), Math.round(tank.y),
+          Math.round(tank.angle * 1000) / 1000, tank.hp, tank.respawnMs];
+        const action = this.running && tank.hp ? this.moves.get(tank.id) : undefined;
+        if (action) frame.push(encodeDecision(action, tank.reloadMs > 0));
+        return frame;
+      }),
       shots: this.shots.map(s => [s.id, Math.round(s.x), Math.round(s.y)]),
       ...(shotEvents.length ? { shotEvents } : {}),
       ...(this.repositionedAtMs === undefined ? {} : { repositionedAtMs: this.repositionedAtMs }),
@@ -138,10 +203,10 @@ export class Arena {
     };
   }
 
-  step() {
+  step(strategyVersion?: (id: number) => number | undefined) {
     const playingRound = this.round;
     const victims: number[] = [];
-    const credited: number[] = [];
+    const credited: KillCredit[] = [];
     let repositioned = false;
     const participants = this.running ? [...this.tanks.keys()] : [];
     for (const tank of this.tanks.values()) {
@@ -154,7 +219,10 @@ export class Arena {
       const isDuel = this.entrants === 2 && live.length === 2;
       if (isDuel && !this.duel) this.watchDuel(live);
       const first = live.length ? (this.elapsedMs / STEP_MS) % live.length : 0;
-      for (let index = 0; index < live.length; index++) this.move(live[(first + index) % live.length], live);
+      for (let index = 0; index < live.length; index++) {
+        const tank = live[(first + index) % live.length];
+        this.move(tank, live, strategyVersion?.(tank.id));
+      }
       this.shots = this.shots.filter(shot => this.advanceShot(shot, live, victims, credited));
       this.elapsedMs += STEP_MS;
       if (isDuel && live.every(tank => tank.hp > 0)) repositioned = this.checkDuel(live);
@@ -213,20 +281,45 @@ export class Arena {
   }
 
   private watchDuel(tanks: Tank[]) {
-    this.duel = { sinceMs: this.elapsedMs, tanks: tanks.map(({ id, x, y, hp }) => ({ id, x, y, hp })) };
+    const anchors = tanks.map(({ id, x, y, hp }) => ({ id, x, y, hp }));
+    this.duel = { localSinceMs: this.elapsedMs, anchors, threatened: false,
+      trajectory: [{ atMs: this.elapsedMs, points: [anchors[0], anchors[1]] }] };
+  }
+
+  private sampleDuel(watch: DuelWatch, tanks: Tank[]) {
+    const trajectory = watch.trajectory;
+    if (this.elapsedMs - trajectory.at(-1)!.atMs < DUEL_SAMPLE_MS) return false;
+    const [a, b] = tanks;
+    trajectory.push({ atMs: this.elapsedMs, points: [{ x: a.x, y: a.y }, { x: b.x, y: b.y }] });
+    const cutoff = this.elapsedMs - DUEL_STALEMATE_MS;
+    while (trajectory[1].atMs <= cutoff) trajectory.shift();
+    return trajectory[0].atMs <= cutoff;
   }
 
   private checkDuel(tanks: Tank[]) {
     const watch = this.duel;
-    if (!watch || tanks.some((tank, index) => {
-      const previous = watch.tanks[index];
-      return tank.id !== previous.id || tank.hp < previous.hp
-        || distanceSquared(tank, previous) > DUEL_MOVEMENT_RADIUS ** 2;
+    if (!watch || watch.threatened || tanks.some((tank, index) => {
+      const previous = watch.anchors[index];
+      return tank.id !== previous.id || tank.hp !== previous.hp;
     })) {
       this.watchDuel(tanks);
       return false;
     }
-    if (this.elapsedMs - watch.sinceMs < DUEL_STALEMATE_MS) return false;
+    // Moving out of the close range restarts only the original close-quarters check.
+    if (tanks.some((tank, index) => distanceSquared(tank, watch.anchors[index]) > DUEL_MOVEMENT_RADIUS ** 2)) {
+      watch.localSinceMs = this.elapsedMs;
+      watch.anchors = tanks.map(({ id, x, y, hp }) => ({ id, x, y, hp }));
+    }
+    const sampled = this.sampleDuel(watch, tanks);
+    const localStall = this.elapsedMs - watch.localSinceMs >= DUEL_STALEMATE_MS;
+    if (!localStall) {
+      if (!sampled) return false;
+      const first = duelMotion(watch.trajectory, 0);
+      const second = duelMotion(watch.trajectory, 1);
+      const looping = (first === "stationary" && second === "looping") || (second === "stationary" && first === "looping");
+      if (!looping) return false;
+    }
+    if (hasPursuitProgress(watch.trajectory)) return false;
 
     const [first, second] = tanks;
     const firstSpot = this.findSpawn(first.id, tanks, DUEL_SAFE_DISTANCE, []);
@@ -242,7 +335,7 @@ export class Arena {
     return !!(firstSpot && secondSpot);
   }
 
-  private move(tank: Tank, others: Tank[]) {
+  private move(tank: Tank, others: Tank[], strategyVersion: number | undefined) {
     const action = this.moves.get(tank.id) ?? IDLE;
     tank.angle = angleWrap(tank.angle + action.turn * turnSpeed * STEP_MS / 1000);
     tank.reloadMs = Math.max(0, tank.reloadMs - STEP_MS);
@@ -255,7 +348,7 @@ export class Arena {
     const muzzle = { x: dx * PHYSICS.muzzleOffset, y: dy * PHYSICS.muzzleOffset };
     if (!mapContact(this.map, tank, muzzle, shotRadius)) {
       const shot: Shot = {
-        id: this.nextShotId++, ownerId: tank.id, x: tank.x + muzzle.x, y: tank.y + muzzle.y,
+        id: this.nextShotId++, ownerId: tank.id, strategyVersion, x: tank.x + muzzle.x, y: tank.y + muzzle.y,
         vx: dx * shotSpeed, vy: dy * shotSpeed, ageMs: 0, bounces: 0,
       };
       this.shots.push(shot);
@@ -292,7 +385,24 @@ export class Arena {
     return false;
   }
 
-  private advanceShot(shot: Shot, tanks: Tank[], victims: number[], credited: number[]) {
+  private trackDuelThreat(shot: Shot, delta: Point, fraction: number, tanks: Tank[]) {
+    const watch = this.duel;
+    if (!watch || watch.threatened || fraction <= 0) return;
+    const opponent = tanks.find(tank => tank.id !== shot.ownerId && tank.hp > 0);
+    if (!opponent) return;
+    const offsetX = opponent.x - shot.x;
+    const offsetY = opponent.y - shot.y;
+    const lengthSquared = delta.x * delta.x + delta.y * delta.y;
+    if (lengthSquared <= CONTACT_EPSILON) return;
+    const along = Math.max(0, Math.min(fraction, (offsetX * delta.x + offsetY * delta.y) / lengthSquared));
+    const closest = { x: shot.x + delta.x * along, y: shot.y + delta.y * along };
+    if (distanceSquared(closest, opponent) <= DUEL_THREAT_DISTANCE ** 2
+      && !mapContact(this.map, closest, { x: opponent.x - closest.x, y: opponent.y - closest.y }, shotRadius)) {
+      watch.threatened = true;
+    }
+  }
+
+  private advanceShot(shot: Shot, tanks: Tank[], victims: number[], credited: KillCredit[]) {
     const duration = Math.max(0, Math.min(STEP_MS, shotAgeMs - shot.ageMs));
     let remaining = duration;
     shot.ageMs += duration;
@@ -311,6 +421,7 @@ export class Arena {
       }
       const hitsTank = firstTank && (!wall || firstTankAt < wall.at - CONTACT_EPSILON);
       const fraction = hitsTank ? firstTankAt : wall?.at ?? 1;
+      if (!hitsTank) this.trackDuelThreat(shot, delta, fraction, tanks);
       shot.x += delta.x * fraction;
       shot.y += delta.y * fraction;
       remaining *= 1 - fraction;
@@ -318,7 +429,7 @@ export class Arena {
       if (hitsTank && firstTank) {
         if (--firstTank.hp === 0) {
           victims.push(firstTank.id);
-          if (firstTank.id !== shot.ownerId) credited.push(shot.ownerId);
+          if (firstTank.id !== shot.ownerId) credited.push({ id: shot.ownerId, version: shot.strategyVersion });
           firstTank.respawnMs = RESPAWN_MS;
           this.moves.delete(firstTank.id);
         }

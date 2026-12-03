@@ -91,6 +91,8 @@ export class ArenaView {
   private snapNextFrame = false;
   private pending = false;
   private personalId?: number;
+  private inspectedId?: number;
+  private hitTargets: { id: number; x: number; y: number; radius: number }[] = [];
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const context = canvas.getContext("2d");
@@ -107,6 +109,24 @@ export class ArenaView {
   }
   setScores(scores: Score[]) { this.byId = new Map(scores.map(score => [score.id, score])); this.schedule(); }
   setPersonal(id?: number) { this.personalId = id; this.schedule(); }
+  setInspection(id?: number) { this.inspectedId = id; this.schedule(); }
+
+  pickTank(clientX: number, clientY: number) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = (clientX - rect.left) * this.canvas.clientWidth / rect.width;
+    const y = (clientY - rect.top) * this.canvas.clientHeight / rect.height;
+    let closest: number | undefined;
+    let nearest = Infinity;
+    for (const target of this.hitTargets) {
+      const distance = Math.hypot(x - target.x, y - target.y);
+      if (distance <= target.radius && distance < nearest) {
+        closest = target.id;
+        nearest = distance;
+      }
+    }
+    return closest;
+  }
 
   resetMotion() {
     this.snapNextFrame = true;
@@ -144,6 +164,7 @@ export class ArenaView {
 
   private paint(now: number) {
     const { canvas, ctx, map, colors } = this;
+    this.hitTargets.length = 0;
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
@@ -161,8 +182,10 @@ export class ArenaView {
     const margin = width < 550 ? 13 : 24;
     const scale = Math.min((width - margin * 2) / map.width, (height - margin * 2) / map.height);
     if (scale <= 0) return;
+    const left = (width - map.width * scale) / 2;
+    const top = (height - map.height * scale) / 2;
     ctx.save();
-    ctx.translate((width - map.width * scale) / 2, (height - map.height * scale) / 2);
+    ctx.translate(left, top);
     ctx.scale(scale, scale);
 
     ctx.fillStyle = colors.paper;
@@ -204,8 +227,10 @@ export class ArenaView {
       const old = this.oldTanks.get(id);
       const smooth = old && old[4] > 0 && hp > 0 && Math.hypot(x - old[1], y - old[2]) <= 70;
       const delta = smooth ? Math.atan2(Math.sin(angle - old[3]), Math.cos(angle - old[3])) : 0;
-      this.drawTank(id, smooth ? mix(old[1], x, progress) : x, smooth ? mix(old[2], y, progress) : y,
-        smooth ? old[3] + delta * progress : angle, hp, respawnMs, scale);
+      const positionX = smooth ? mix(old[1], x, progress) : x;
+      const positionY = smooth ? mix(old[2], y, progress) : y;
+      this.hitTargets.push({ id, x: left + positionX * scale, y: top + positionY * scale, radius: Math.max(12, 23 * scale) });
+      this.drawTank(id, positionX, positionY, smooth ? old[3] + delta * progress : angle, hp, respawnMs, scale);
     }
     ctx.restore();
     if (frame && progress < 1) this.schedule();
@@ -220,6 +245,15 @@ export class ArenaView {
     const barWidth = Math.max(25, 17 / scale);
     const barHeight = Math.max(3.4, 2.4 / scale);
     const barY = -23 - barHeight;
+    if (id === this.inspectedId) {
+      ctx.strokeStyle = colors.ink;
+      ctx.lineWidth = 1.5 / scale;
+      ctx.setLineDash([3 / scale, 2 / scale]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 22, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     if (hp > 0) {
       if (id === this.personalId) {
         ctx.strokeStyle = color;
