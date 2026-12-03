@@ -57,8 +57,19 @@ function arenaColors(canvas: HTMLCanvasElement) {
   const color = (name: string) => style.getPropertyValue(`--arena-${name}`).trim();
   return {
     outside: color("outside"), paper: color("paper"), grid: color("grid"), major: color("major"),
-    border: color("border"), wall: color("wall"), ink: color("ink"), shot: color("shot"), beacon: color("beacon"),
+    border: color("border"), wall: color("wall"), ink: color("ink"), armor: color("armor"), shot: color("shot"),
+    beacon: color("beacon"), warningRemove: color("warning-remove"), warningFill: color("warning-fill"),
+    warningAdd: color("warning-add"), tankTint: Number.parseFloat(style.getPropertyValue("--tank-tint")) / 100,
   };
+}
+
+function tintTankColor(color: string, tint: number) {
+  if (!tint || !/^#[0-9a-f]{6}$/i.test(color)) return color;
+  const channels = [1, 3, 5].map(start => {
+    const channel = Number.parseInt(color.slice(start, start + 2), 16);
+    return Math.round(mix(channel, 255, tint)).toString(16).padStart(2, "0");
+  });
+  return `#${channels.join("")}`;
 }
 
 function drawGrid(ctx: CanvasRenderingContext2D, map: ArenaMap, step: number, color: string) {
@@ -80,13 +91,14 @@ function armorPiece(ctx: CanvasRenderingContext2D, x: number, y: number, width: 
 
 export class ArenaView {
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly colors: ReturnType<typeof arenaColors>;
+  private colors: ReturnType<typeof arenaColors>;
   private map?: ArenaMap;
   private frame?: ArenaFrame;
   private frameMapRevision?: number;
   private oldTanks = new Map<number, TankFrame>();
   private shotPaths?: Map<number, ShotTrack>;
   private byId = new Map<number, Score>();
+  private tankColors = new Map<number, string>();
   private receivedAt = 0;
   private previousTime = 0;
   private playbackMs = 0;
@@ -103,6 +115,11 @@ export class ArenaView {
     this.ctx = context;
     this.colors = arenaColors(canvas);
     new ResizeObserver(() => this.schedule()).observe(canvas);
+    new MutationObserver(() => {
+      this.colors = arenaColors(this.canvas);
+      this.refreshTankColors();
+      this.schedule();
+    }).observe(document.documentElement, { attributeFilter: ["data-theme"] });
   }
 
   setMap(map: ArenaMap) {
@@ -111,9 +128,17 @@ export class ArenaView {
     this.map = map;
     this.schedule();
   }
-  setScores(scores: Score[]) { this.byId = new Map(scores.map(score => [score.id, score])); this.schedule(); }
+  setScores(scores: Score[]) {
+    this.byId = new Map(scores.map(score => [score.id, score]));
+    this.refreshTankColors();
+    this.schedule();
+  }
   setPersonal(id?: number) { this.personalId = id; this.schedule(); }
   setInspection(id?: number) { this.inspectedId = id; this.schedule(); }
+
+  private refreshTankColors() {
+    this.tankColors = new Map([...this.byId].map(([id, score]) => [id, tintTankColor(score.color, this.colors.tankTint)]));
+  }
 
   pickTank(clientX: number, clientY: number) {
     const rect = this.canvas.getBoundingClientRect();
@@ -230,7 +255,7 @@ export class ArenaView {
       const positionX = smooth ? mix(old[1], x, progress) : x;
       const positionY = smooth ? mix(old[2], y, progress) : y;
       this.hitTargets.push({ id, x: left + positionX * scale, y: top + positionY * scale, radius: Math.max(12, 23 * scale) });
-      this.drawTank(id, positionX, positionY, smooth ? old[3] + delta * progress : angle, hp, respawnMs, scale);
+      this.drawTank(id, positionX, positionY, smooth ? old[3] + delta * progress : angle, hp, respawnMs, scale, map.width);
     }
     ctx.restore();
     if ((frame && progress < 1) || (animateWarning && sinceFrame < Math.min(warning.remainingMs, OBSERVER_INTERVAL_MS))) this.schedule();
@@ -269,7 +294,7 @@ export class ArenaView {
 
   private drawShot(ownerId: number, { x, y }: Point, scale: number, tail?: Point) {
     const { ctx, colors } = this;
-    const color = this.byId.get(ownerId)?.color ?? colors.shot;
+    const color = this.tankColors.get(ownerId) ?? colors.shot;
     const distance = tail ? Math.hypot((x - tail.x) * scale, (y - tail.y) * scale) : 0;
     if (tail && distance > 1) {
       const span = Math.min(1, 12 / distance);
@@ -292,20 +317,20 @@ export class ArenaView {
   }
 
   private drawWallWarning({ remove, add, remainingMs }: WallChangeNotice, scale: number, elapsed: number) {
-    const { ctx } = this;
+    const { ctx, colors } = this;
     const seconds = (MAP_RULES.wallWarningMs - remainingMs + elapsed) / 1000;
     const pulse = this.reducedMotion.matches ? .9 : .6 + .35 * Math.cos(seconds * Math.PI * 2);
 
     ctx.save();
     ctx.lineWidth = 3 / scale;
     ctx.globalAlpha = pulse;
-    ctx.strokeStyle = "#ab3f0a";
-    ctx.fillStyle = "#f08a34";
+    ctx.strokeStyle = colors.warningRemove;
+    ctx.fillStyle = colors.warningFill;
     ctx.fillRect(remove.x, remove.y, remove.width, remove.height);
     ctx.strokeRect(remove.x, remove.y, remove.width, remove.height);
 
-    ctx.strokeStyle = "#2356ba";
-    ctx.fillStyle = "#2356ba";
+    ctx.strokeStyle = colors.warningAdd;
+    ctx.fillStyle = colors.warningAdd;
     ctx.globalAlpha = pulse * .35;
     ctx.fillRect(add.x, add.y, add.width, add.height);
     ctx.globalAlpha = pulse;
@@ -314,10 +339,10 @@ export class ArenaView {
     ctx.restore();
   }
 
-  private drawTank(id: number, x: number, y: number, angle: number, hp: number, respawnMs: number, scale: number) {
+  private drawTank(id: number, x: number, y: number, angle: number, hp: number, respawnMs: number, scale: number, mapWidth: number) {
     const { ctx, colors } = this;
     const entry = this.byId.get(id);
-    const color = entry?.color ?? colors.shot;
+    const color = this.tankColors.get(id) ?? colors.shot;
     ctx.save();
     ctx.translate(x, y);
     const barWidth = Math.max(25, 17 / scale);
@@ -374,8 +399,12 @@ export class ArenaView {
     const label = hp ? name : [name, `${(respawnMs / 1000).toFixed(1)}s`].filter(Boolean).join(" · ");
     if (label) {
       const labelY = hp > 0 ? barY - Math.max(3, 2 / scale) : -21;
-      ctx.strokeText(label, 0, labelY);
-      ctx.fillText(label, 0, labelY);
+      const edge = 3 / scale;
+      const maxWidth = mapWidth - edge * 2;
+      const halfWidth = Math.min(ctx.measureText(label).width, maxWidth) / 2;
+      const labelX = Math.max(edge + halfWidth, Math.min(x, mapWidth - edge - halfWidth)) - x;
+      ctx.strokeText(label, labelX, labelY, maxWidth);
+      ctx.fillText(label, labelX, labelY, maxWidth);
     }
     ctx.restore();
   }
@@ -390,11 +419,11 @@ export class ArenaView {
     ctx.lineWidth = 2;
 
     for (const x of [-21, 12]) {
-      armorPiece(ctx, x, -16, 9, 37, 3, colors.paper, true);
+      armorPiece(ctx, x, -16, 9, 37, 3, colors.armor, true);
       armorPiece(ctx, x + 3.5, -9, 2, 22, 1, colors.wall);
     }
-    armorPiece(ctx, -12, -18, 24, 40, 4, colors.paper, true);
-    armorPiece(ctx, -3, -30, 6, 20, 1.7, colors.paper, true);
+    armorPiece(ctx, -12, -18, 24, 40, 4, colors.armor, true);
+    armorPiece(ctx, -3, -30, 6, 20, 1.7, colors.armor, true);
     armorPiece(ctx, -8, -12, 16, 16, 3, color);
     ctx.restore();
   }

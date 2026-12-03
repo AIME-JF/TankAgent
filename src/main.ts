@@ -296,6 +296,7 @@ function paintRanking() {
   for (const [index, item] of items.entries()) {
     const row = ranking.insertRow();
     row.dataset.userId = String(item.id);
+    row.style.setProperty("--tank-color", item.color);
     row.classList.toggle("your-score", item.id === account?.id);
     const identity = row.insertCell();
     const name = document.createElement("button");
@@ -309,7 +310,6 @@ function paintRanking() {
     place.textContent = String(index + 1).padStart(2, "0");
     const swatch = document.createElement("span");
     swatch.className = "tank-color";
-    swatch.style.backgroundColor = item.color;
     swatch.classList.toggle("offline", !item.active);
     swatch.title = item.active ? "在场" : "已退场";
     const usernameLabel = document.createElement("span");

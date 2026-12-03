@@ -4,7 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="用 JavaScript 策略控制坦克，在同一张迷宫地图上实时观战和对战。" />
-    <meta name="theme-color" content="#f4f7fc" />
+    <meta name="theme-color" content="#fdfdfe" />
+    <script src="/tankagent-theme.js"></script>
     <link rel="icon" type="image/svg+xml" href="/tankagent-icon.svg" sizes="32x32" />
     <link rel="icon" type="image/svg+xml" href="/tankagent-favicon-16.svg" sizes="16x16" />
     <title>TankAgent</title>
@@ -22,6 +23,7 @@
         </div>
         <div class="top-actions">
           <span id="connection" class="connection" role="status">连接中</span>
+          <button id="theme-toggle" class="button button-small theme-toggle" type="button" role="switch" aria-label="深色主题" aria-checked="false" hidden><span class="theme-track" aria-hidden="true"></span>深色</button>
           <button id="account-button" class="button button-small" type="button">登录 / 注册</button>
           <button id="logout" class="button button-small" type="button" hidden>退出登录</button>
         </div>
@@ -123,7 +125,7 @@
       </div>
 
       <section class="panel personal" aria-labelledby="personal-title">
-        <div class="personal-about"><img class="personal-icon" src="/tankagent-icon.svg" alt="" width="32" height="32" /><div>
+        <div class="personal-about"><span class="personal-icon"><img src="/tankagent-icon.svg" alt="" width="32" height="32" /></span><div>
           <h2 id="personal-title">我的坦克</h2><p id="personal-description">提交 JavaScript 策略，离线后也能继续参赛。</p>
           <div id="personal-diagnostics" class="diagnostics" aria-label="我的策略运行诊断" hidden><p id="personal-diagnostics-summary"></p><p id="personal-diagnostics-issue" class="diagnostic-issue" hidden></p></div>
         </div></div>
