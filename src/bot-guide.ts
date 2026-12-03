@@ -189,7 +189,7 @@ export function guide(maxTanks: number): GuideSection[] {
         `初始地图 ${m.initialWidth} × ${m.initialHeight}，墙体厚 ${m.wallThickness} 单位。T 形、折线和凹形掩体之间保留中央通路和外围绕行路线，主通道净宽至少 ${m.mainLaneWidth} 单位。每 ${m.tanksPerStage} 台为一档，每档尺寸差 ${m.growWidth} × ${m.growHeight}。`,
         `开局最多调整一档。结算时在场人数超过当前档容量，下一场扩一档；连续 ${m.shrinkAfterRounds} 个完整场次的最高在场人数都能容纳在下一小档时，下一场缩一档。场内任何时候超过下一小档容量，就从后续完整场次重新累计。地图改变时，只移动与新墙或新边界冲突的坦克，安全位置上的炮弹会继续飞行。`,
         `同档内只允许一面短墙在预设掩体位置之间换位。每轮结束前 ${m.wallWarningMs / 1000} 秒尝试预告，新一轮开场时检测坦克、炮弹和地图连通性，安全才会生效。根据 revision 检测实际地形更新，丢弃旧路径和墙体缓存。`,
-        `中央信标是试验玩法。至少 ${BEACON_RULES.minEntrants} 台坦克参赛时，每场第 ${BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、")} 秒尝试在地图中央附近刷新一枚半径 ${BEACON_RULES.radius} 的信标，已有信标时跳过。拾取后消失，受伤坦克恢复 ${BEACON_RULES.heal} 点血，满血坦克的装填时间清零。场次结束或人数低于门槛时收回未拾取的信标。拾取没有额外积分。`,
+        `随机信标是试验玩法。至少 ${BEACON_RULES.minEntrants} 台坦克参赛时，每场第 ${BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、")} 秒尝试在全图随机刷新一枚半径 ${BEACON_RULES.radius} 的信标。刷新点会避开墙体、地图边缘和存活坦克。用 state.beacon 的实际坐标规划路线。已有信标时跳过刷新。拾取后消失，受伤坦克恢复 ${BEACON_RULES.heal} 点血，满血坦克的装填时间清零。场次结束或人数低于门槛时收回未拾取的信标。拾取没有额外积分。`,
       ],
     },
     {

@@ -13,7 +13,7 @@ const SHOT_EVENT_WINDOW_MS = OBSERVER_INTERVAL_MS * 3;
 const KILL_FEED_MS = 5_000;
 const KILL_FEED_LIMIT = 4;
 const BEACON_NOTICE_MS = 2800;
-const BEACON_SPOT_OFFSETS = [0, -48, 48, -96, 96] as const;
+const BEACON_SPAWN_ATTEMPTS = 24;
 const DUEL_SAFE_DISTANCE = DUEL_MOVEMENT_RADIUS * 3;
 const DUEL_SAMPLE_MS = 200;
 const DUEL_STATIONARY_SPAN = 14;
@@ -261,7 +261,6 @@ export class Arena {
     const victims: number[] = [];
     const credited: KillCredit[] = [];
     let repositioned = false;
-    let beaconChanged = false;
     const participants = this.running ? [...this.tanks.keys()] : [];
     for (const tank of this.tanks.values()) {
       if (tank.hp) continue;
@@ -279,7 +278,7 @@ export class Arena {
       }
       this.shots = this.shots.filter(shot => this.advanceShot(shot, live, victims, credited));
       this.elapsedMs += STEP_MS;
-      beaconChanged = this.advanceBeacon(before, live);
+      this.advanceBeacon(before, live);
       if (isDuel && live.every(tank => tank.hp > 0)) repositioned = this.checkDuel(live);
       else this.duel = undefined;
       const cutoff = this.elapsedMs - SHOT_EVENT_WINDOW_MS;
@@ -291,17 +290,16 @@ export class Arena {
     if (closed) {
       this.hasFullRoundStats = true;
       this.hasFullEloStats = true;
-      beaconChanged ||= !!this.beacon;
       this.beacon = undefined;
     }
     const terrainChange = this.advanceTerrain(before, closed);
     const mapChanged = terrainChange === "map";
-    return { playingRound, participants, closed, hasFullRoundStats, hasFullEloStats, mapChanged, beaconChanged,
+    return { playingRound, participants, closed, hasFullRoundStats, hasFullEloStats, mapChanged,
       wallWarningChanged: terrainChange === "warning", victims, credited, repositioned };
   }
 
   private advanceBeacon(before: number, tanks: Tank[]) {
-    if (this.entrants < BEACON_RULES.minEntrants) return false;
+    if (this.entrants < BEACON_RULES.minEntrants) return;
     const { beacon } = this;
     if (beacon) {
       const reach = (tankRadius + beacon.radius) ** 2;
@@ -314,38 +312,35 @@ export class Arena {
         closest = tank;
         bestDistance = distance;
       }
-      if (!closest) return false;
+      if (!closest) return;
       const benefit = closest.hp < hitPoints ? "heal" : "reload";
       if (benefit === "heal") closest.hp = Math.min(hitPoints, closest.hp + BEACON_RULES.heal);
       else closest.reloadMs = 0;
       this.beacon = undefined;
       this.beaconPickup = { benefit, expiresAt: performance.now() + BEACON_NOTICE_MS };
-      return true;
+      return;
     }
 
     const roundElapsed = before % ROUND_MS;
-    if (!BEACON_RULES.spawnAtMs.some(time => roundElapsed < time && roundElapsed + STEP_MS >= time)) return false;
+    if (!BEACON_RULES.spawnAtMs.some(time => roundElapsed < time && roundElapsed + STEP_MS >= time)) return;
     this.beacon = this.findBeaconSpot(tanks);
-    return !!this.beacon;
   }
 
   private findBeaconSpot(tanks: readonly Tank[]): Beacon | undefined {
-    const center = { x: this.map.width / 2, y: this.map.height / 2 };
-    const clearance = BEACON_RULES.radius + tankRadius + 8;
-    let beacon: Beacon | undefined;
-    let bestDistance = Infinity;
-    for (const dx of BEACON_SPOT_OFFSETS) {
-      for (const dy of BEACON_SPOT_OFFSETS) {
-        const distance = dx * dx + dy * dy;
-        if (distance >= bestDistance) continue;
-        const point = { x: center.x + dx, y: center.y + dy };
-        if (obstructed(this.map, point.x, point.y, clearance)
-          || tanks.some(tank => tank.hp > 0 && distanceSquared(tank, point) <= clearance ** 2)) continue;
-        beacon = { ...point, radius: BEACON_RULES.radius };
-        bestDistance = distance;
-      }
+    const { width, height } = this.map;
+    const { radius } = BEACON_RULES;
+    const clearance = radius + tankRadius + 8;
+    const clearanceSquared = clearance ** 2;
+    for (let attempt = 0; attempt < BEACON_SPAWN_ATTEMPTS; attempt++) {
+      const point = {
+        x: clearance + Math.random() * (width - 2 * clearance),
+        y: clearance + Math.random() * (height - 2 * clearance),
+      };
+      if (obstructed(this.map, point.x, point.y, clearance)
+        || tanks.some(tank => tank.hp > 0 && distanceSquared(tank, point) <= clearanceSquared)) continue;
+      return { ...point, radius };
     }
-    return beacon;
+    return undefined;
   }
 
   private advanceTerrain(before: number, closed: boolean) {

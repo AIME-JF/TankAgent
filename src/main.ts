@@ -98,7 +98,7 @@ byId("rules-ranking-interval").textContent = String(RANKING_ROTATION_MS / 1000);
 byId("rules-recent-limit").textContent = String(RECENT_ROUND_LIMIT);
 byId("rules-elo-start").textContent = String(ELO_RULES.initialRating);
 const beaconTimes = BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、");
-byId("rules-beacon").textContent = `试验玩法。至少 ${BEACON_RULES.minEntrants} 台坦克在场时，第 ${beaconTimes} 秒会尝试在地图中央附近刷新信标，场上同时最多一枚。受伤时拾取恢复 ${BEACON_RULES.heal} 点血，满血时拾取清空装填冷却，拾取本身不计分。`;
+byId("rules-beacon").textContent = `试验玩法。至少 ${BEACON_RULES.minEntrants} 台坦克在场时，第 ${beaconTimes} 秒会尝试在全图随机刷新信标。刷新点会避开墙体、地图边缘和存活坦克，场上同时最多一枚。受伤时拾取恢复 ${BEACON_RULES.heal} 点血，满血时拾取清空装填冷却，拾取本身不计分。`;
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
 
@@ -448,7 +448,7 @@ function setFrame(frame: ArenaFrame) {
   terrain.hidden = !terrainText;
   if (terrain.textContent !== terrainText) terrain.textContent = terrainText;
   const beacon = byId("beacon-notice");
-  const beaconText = frame.beacon ? "中央信标可拾取"
+  const beaconText = frame.beacon ? "信标可拾取"
     : frame.beaconPickup === "heal" ? `信标已拾取 · 恢复 ${BEACON_RULES.heal} 点血`
     : frame.beaconPickup === "reload" ? "信标已拾取 · 装填就绪" : "";
   beacon.hidden = !beaconText;
