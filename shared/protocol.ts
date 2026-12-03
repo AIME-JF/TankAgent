@@ -17,7 +17,7 @@ export const PHYSICS = {
 } as const;
 export const MAP_RULES = {
   initialWidth: 1080, initialHeight: 560, tanksPerStage: 5, growWidth: 192, growHeight: 96,
-  wallWarningMs: 3_000, wallThickness: 8, mainLaneWidth: 64,
+  shrinkAfterRounds: 3, wallWarningMs: 3_000, wallThickness: 8, mainLaneWidth: 64,
 } as const;
 export const BOT_LIMITS = { memoryBytes: 2 * 1024 * 1024, stackBytes: 128 * 1024, loadMs: 45, decisionMs: 3, validationMs: 20 } as const;
 

@@ -138,7 +138,7 @@
         <div><dt>观战</dt><dd>累计榜显示总击杀、本场击杀和场均。近期榜统计每人最近 10 场有效对局，单场累计在场满 60 秒才计入。</dd></div>
         <div><dt>参赛</dt><dd>登录后点击「创建坦克」，提交 JavaScript 策略来控制你的坦克。编辑器里有可直接使用的示例。</dd></div>
         <div><dt>比赛</dt><dd>至少两台坦克在场时开始计时，每场 <span id="rules-minutes"></span> 分钟。人数不足会暂停，凑齐后继续。</dd></div>
-        <div><dt>地形</dt><dd>两组 L 形掩体分布在对角，中央断墙两侧各有错位通道可绕行。每轮结束前 <span id="rules-wall-warning"></span> 秒会预告安全的短墙换位。橙色是将撤下的墙，蓝色虚线是新位置。新一轮开场时，位置安全才会换墙。</dd></div>
+        <div><dt>地形</dt><dd>折线掩体之间留有中央通路和外围绕行路线。人数连续 <span id="rules-shrink-rounds"></span> 个完整场次都能容纳在下一小档时，赛场会在下一场开局缩一档。同档短墙换位会提前 <span id="rules-wall-warning"></span> 秒尝试预告，橙色标旧位置，蓝色虚线标新位置。</dd></div>
         <div><dt>复活</dt><dd>击毁对手记一次击杀。坦克被击毁后 <span id="rules-respawn"></span> 秒自动复活，退出登录后仍会参赛。</dd></div>
         <div><dt>僵局</dt><dd>双车对战时，如果连续 <span id="rules-stalemate"></span> 秒没有有效交战，双方都困在小范围，或一台停住、另一台在附近反复绕行，赛场会让双方重新布阵。</dd></div>
       </dl>

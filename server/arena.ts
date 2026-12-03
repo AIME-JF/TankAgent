@@ -53,6 +53,11 @@ interface DuelSample {
 }
 
 interface ScheduledWallShift { shift: WallShift; applyAtMs: number }
+interface TerrainPopulation {
+  peakEntrants: number;
+  lowRounds: number;
+  fullRound: boolean;
+}
 
 export interface PersistedArena {
   map: Omit<ArenaMap, "stage"> & { stage?: number };
@@ -61,6 +66,7 @@ export interface PersistedArena {
   shots: Shot[];
   nextShotId: number;
   hasFullRoundStats?: boolean;
+  terrainPopulation?: TerrainPopulation;
   pendingWallShift?: ScheduledWallShift;
 }
 
@@ -137,6 +143,7 @@ export class Arena {
   private repositionedAtMs?: number;
   private pendingWallShift?: ScheduledWallShift;
   private hasFullRoundStats: boolean;
+  private terrainPopulation: TerrainPopulation;
   private readonly recentKills: { event: KillEvent; expiresAt: number }[] = [];
   map: ArenaMap;
 
@@ -149,6 +156,9 @@ export class Arena {
     const pending = saved?.pendingWallShift;
     if (pending?.applyAtMs === this.round * ROUND_MS && !needsTerrainUpdate(this.map, this.map.stage)) this.pendingWallShift = pending;
     for (const tank of saved?.tanks ?? []) this.tanks.set(tank.id, tank);
+    this.terrainPopulation = saved?.terrainPopulation
+      ? { ...saved.terrainPopulation, peakEntrants: Math.max(saved.terrainPopulation.peakEntrants, this.entrants) }
+      : { peakEntrants: this.entrants, lowRounds: 0, fullRound: this.elapsedMs % ROUND_MS === 0 };
   }
 
   get round() { return 1 + Math.floor(this.elapsedMs / ROUND_MS); }
@@ -162,6 +172,7 @@ export class Arena {
     const tank: Tank = { id, x: 0, y: 0, angle: 0, hp: 0, respawnMs: 0, reloadMs: 0 };
     this.place(tank);
     this.tanks.set(id, tank);
+    this.terrainPopulation.peakEntrants = Math.max(this.terrainPopulation.peakEntrants, this.entrants);
     this.duel = undefined;
   }
 
@@ -189,7 +200,8 @@ export class Arena {
 
   save(): PersistedArena {
     return { map: this.map, elapsedMs: this.elapsedMs, tanks: [...this.tanks.values()], shots: this.shots,
-      nextShotId: this.nextShotId, pendingWallShift: this.pendingWallShift, hasFullRoundStats: this.hasFullRoundStats };
+      nextShotId: this.nextShotId, pendingWallShift: this.pendingWallShift, hasFullRoundStats: this.hasFullRoundStats,
+      terrainPopulation: this.terrainPopulation };
   }
 
   private wallChange() {
@@ -270,12 +282,16 @@ export class Arena {
   private advanceTerrain(before: number, closed: boolean) {
     const pending = this.pendingWallShift;
     if (closed) {
+      const stage = this.nextStage();
+      const lowRounds = this.fitsSmallerStage()
+        ? Math.min(MAP_RULES.shrinkAfterRounds, this.terrainPopulation.lowRounds + 1) : 0;
+      this.terrainPopulation = { peakEntrants: this.entrants, lowRounds, fullRound: true };
       this.pendingWallShift = undefined;
+      const previousStage = this.map.stage;
       const occupants = this.occupants();
-      const next = updateRoundTerrain(this.map, this.nextStage(), occupants);
-      if (next) {
-        if (next.width !== this.map.width || next.height !== this.map.height) this.moves.clear();
-        this.map = next;
+      const next = updateRoundTerrain(this.map, stage, occupants);
+      if (next && this.installRoundTerrain(next)) {
+        if (next.stage !== previousStage) this.terrainPopulation.lowRounds = 0;
         return "map";
       }
       if (!pending) return;
@@ -305,7 +321,38 @@ export class Arena {
 
   private nextStage() {
     const stage = this.map.stage;
-    return this.entrants > stage * MAP_RULES.tanksPerStage ? stage + 1 : stage;
+    if (this.entrants > stage * MAP_RULES.tanksPerStage) return stage + 1;
+    if (this.fitsSmallerStage() && this.terrainPopulation.lowRounds + 1 >= MAP_RULES.shrinkAfterRounds) return stage - 1;
+    return stage;
+  }
+
+  private fitsSmallerStage() {
+    const { fullRound, peakEntrants } = this.terrainPopulation;
+    return fullRound && this.map.stage > 1 && peakEntrants <= (this.map.stage - 1) * MAP_RULES.tanksPerStage;
+  }
+
+  private installRoundTerrain(map: ArenaMap) {
+    const displaced: Tank[] = [];
+    const occupied: Point[] = [];
+    for (const tank of this.tanks.values()) {
+      if (obstructed(map, tank.x, tank.y, tankRadius)) displaced.push(tank);
+      else occupied.push(tank);
+    }
+    const shots = this.shots.filter(shot => !obstructed(map, shot.x, shot.y, shotRadius));
+    const placements: { tank: Tank; point: Point }[] = [];
+    for (const tank of displaced) {
+      const point = this.findSpawn(tank.id, occupied, tankRadius * 2 + 4, shots, map);
+      if (!point) return false;
+      occupied.push(point);
+      placements.push({ tank, point });
+    }
+    this.map = map;
+    this.shots = shots;
+    this.shotEvents = [];
+    this.moves.clear();
+    this.duel = undefined;
+    for (const { tank, point } of placements) this.positionTank(tank, point);
+    return true;
   }
 
   private place(tank: Tank) {
@@ -318,18 +365,19 @@ export class Arena {
     tank.reloadMs = PHYSICS.spawnReloadMs;
   }
 
-  private findSpawn(id: number, occupied: Point[], minimumDistance: number, shots: Shot[]) {
+  private findSpawn(id: number, occupied: Point[], minimumDistance: number, shots: Shot[], map = this.map) {
     const offset = id % 17;
     let best: Point | undefined;
     let bestScore = -Infinity;
-    for (let y = 30 + offset; y < this.map.height - 30; y += 36) {
-      for (let x = 30 + offset; x < this.map.width - 30; x += 36) {
-        if (obstructed(this.map, x, y, tankRadius + 4)) continue;
+    for (let y = 30 + offset; y < map.height - 30; y += 36) {
+      for (let x = 30 + offset; x < map.width - 30; x += 36) {
+        if (obstructed(map, x, y, tankRadius + 4)) continue;
         const point = { x, y };
         let clearance = 240 ** 2;
         for (const other of occupied) clearance = Math.min(clearance, distanceSquared(point, other));
         if (clearance < minimumDistance ** 2) continue;
         for (const shot of shots) clearance = Math.min(clearance, distanceSquared(point, shot) * 3);
+        if (clearance < minimumDistance ** 2) continue;
         const variation = (Math.sin(x * 7.15 + y * 6.87 + id + this.elapsedMs) + 1) * 250;
         if (clearance + variation <= bestScore) continue;
         best = point;

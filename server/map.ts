@@ -1,7 +1,7 @@
 import { MAP_RULES, PHYSICS, type ArenaMap, type Point, type Wall } from "../shared/protocol.js";
 
 const WALL_MARGIN = 36;
-const LAYOUT_VERSION = 2;
+const LAYOUT_VERSION = 3;
 const { initialWidth, initialHeight, growWidth, growHeight, wallThickness, mainLaneWidth } = MAP_RULES;
 
 const horizontal = (left: number, right: number, y: number): Wall =>
@@ -10,14 +10,14 @@ const vertical = (x: number, top: number, bottom: number): Wall =>
   ({ x: x - wallThickness / 2, y: top, width: wallThickness, height: bottom - top });
 
 const BASE_WALLS = [
-  horizontal(98, 218, 200), vertical(102, 196, 286),
-  horizontal(864, 990, 422), vertical(986, 342, 426),
-  vertical(540, 174, 244), vertical(540, 316, 378),
-  horizontal(88, 194, 358), vertical(964, 132, 216),
-  vertical(508, 0, 105), vertical(631, 447, initialHeight),
+  horizontal(151, 352, 139), vertical(252, 135, 270), horizontal(248, 397, 266),
+  vertical(724, 110, 239), horizontal(565, 728, 235), vertical(569, 231, 356), horizontal(565, 658, 352),
+  horizontal(821, 944, 216), vertical(825, 212, 394), horizontal(742, 829, 390),
+  vertical(159, 311, 460), horizontal(155, 368, 456), vertical(364, 380, 460),
 ];
 const BASE_SLOTS = [
-  horizontal(365, 441, 210), horizontal(636, 712, 210), vertical(870, 241, 317), horizontal(368, 444, 344),
+  horizontal(105, 177, 230), horizontal(231, 295, 360),
+  horizontal(810, 894, 121), horizontal(895, 969, 437), vertical(641, 108, 161),
 ];
 
 type Waypoint = [x: number, y: number];
@@ -30,13 +30,12 @@ function passages(...route: Waypoint[]): Wall[] {
   });
 }
 
-function mainPassages(width: number) {
+function mainPassages(width: number, height: number) {
+  const right = width - 64;
+  const bottom = height - 55;
   return [
-    ...passages([0, 77], [337, 77], [337, 142], [700, 142], [700, 72], [width, 72]),
-    ...passages([0, 480], [340, 480], [340, 410], [712, 410], [712, 494], [width, 494]),
-    ...passages([257, 77], [257, 480]),
-    ...passages([806, 72], [806, 494]),
-    ...passages([392, 280], [688, 280]),
+    ...passages([64, 55], [right, 55], [right, bottom], [64, bottom], [64, 55]),
+    ...passages([459, 55], [459, 188], [482, 188], [482, 390], [448, 390], [448, bottom]),
   ];
 }
 
@@ -50,7 +49,8 @@ function stageSize(stage: number) {
 function coverSlots(stage: number) {
   const slots = [...BASE_SLOTS];
   for (let previous = 1; previous < stage; previous++) {
-    slots.push(vertical(stageSize(previous).width + 96, 326, 402));
+    const y = previous % 2 ? 382 : 495;
+    slots.push(vertical(stageSize(previous).width + 59, y, y + 76));
   }
   return slots;
 }
@@ -59,8 +59,11 @@ function fixedWalls(stage: number) {
   const walls = [...BASE_WALLS];
   for (let previous = 1; previous < stage; previous++) {
     const { width, height } = stageSize(previous);
-    const southWallStart = previous % 2 ? 392 : 550;
-    walls.push(vertical(width + 96, 132, 214), horizontal(southWallStart, southWallStart + 128, height + 48));
+    const x = width + 55;
+    const y = previous % 2 ? 165 : 278;
+    const southWallStart = previous % 2 ? 230 : 614;
+    walls.push(vertical(x, y, y + 105), horizontal(x - 42, x + 4, y + 101),
+      horizontal(southWallStart, southWallStart + 112, height - 24));
   }
   return walls;
 }
@@ -71,7 +74,7 @@ export function initialMap(): ArenaMap {
 
 export function needsTerrainUpdate(map: ArenaMap, stage: number) {
   const { width, height } = stageSize(stage);
-  return map.layoutVersion !== LAYOUT_VERSION || map.stage !== stage || map.width < width || map.height < height;
+  return map.layoutVersion !== LAYOUT_VERSION || map.stage !== stage || map.width !== width || map.height !== height;
 }
 
 function touches(wall: Wall, x: number, y: number, radius: number) {
@@ -218,20 +221,16 @@ function connected(map: ArenaMap) {
 
 export function updateRoundTerrain(map: ArenaMap, stage: number, occupants: readonly TerrainOccupant[]) {
   if (!needsTerrainUpdate(map, stage)) return;
-  const size = stageSize(stage);
-  const width = Math.max(map.width, size.width);
-  const height = Math.max(map.height, size.height);
-  const lanes = mainPassages(width);
+  const { width, height } = stageSize(stage);
+  const lanes = mainPassages(width, height);
   const fixed = fixedWalls(stage);
-  const slots = coverSlots(stage);
+  const slots = coverSlots(stage).filter(slot => clearSlot(slot, fixed, lanes));
   const activeSlot = map.layoutVersion === LAYOUT_VERSION
     ? slots.find(slot => map.walls.some(wall => sameWall(slot, wall))) : undefined;
-  const clashes = (wall: Wall) => !map.walls.some(old => sameWall(old, wall))
-    && occupants.some(({ x, y, radius }) => touches(wall, x, y, radius));
-  if (fixed.some(wall => !keepsMainLanes(wall, lanes) || clashes(wall))) return;
-
-  for (const slot of activeSlot ? [activeSlot] : slots) {
-    if (!clearSlot(slot, fixed, lanes) || clashes(slot)) continue;
+  if (fixed.some(wall => !keepsMainLanes(wall, lanes))) return;
+  const ordered = activeSlot ? [activeSlot, ...slots.filter(slot => slot !== activeSlot)] : slots;
+  const available = ordered.filter(wall => !occupants.some(({ x, y, radius }) => touches(wall, x, y, radius)));
+  for (const slot of new Set([...available, ...ordered])) {
     const candidate = { width, height, stage, revision: map.revision + 1, layoutVersion: LAYOUT_VERSION, walls: [...fixed, slot] };
     if (connected(candidate)) return candidate;
   }
@@ -245,7 +244,7 @@ export function applyWallShift(map: ArenaMap, shift: WallShift, occupants: reado
     || nearWall(remove, occupants) || nearWall(add, occupants)) return;
   const slots = coverSlots(map.stage);
   if (![remove, add].every(wall => slots.some(slot => sameWall(slot, wall)))) return;
-  if (!clearSlot(add, map.walls.filter((_, at) => at !== index), mainPassages(map.width))) return;
+  if (!clearSlot(add, map.walls.filter((_, at) => at !== index), mainPassages(map.width, map.height))) return;
 
   const walls = [...map.walls];
   walls[index] = add;

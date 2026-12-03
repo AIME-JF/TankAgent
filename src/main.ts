@@ -52,6 +52,8 @@ let editorBaseline: { ownerId: number; code: string; tankName: string; label: st
 let diagnostics: BotDiagnostics | null = null;
 let readingDiagnostics = false;
 let latestFrame: ArenaFrame | undefined;
+let latestMapStage: number | undefined;
+let resizeNotice: { label: string; until: number } | undefined;
 let liveConnected = false;
 let selectedTankId: number | undefined;
 let inspectedTankId: number | undefined;
@@ -73,6 +75,7 @@ byId("rules-minutes").textContent = String(ROUND_MS / 60_000);
 byId("rules-respawn").textContent = String(RESPAWN_MS / 1000);
 byId("rules-stalemate").textContent = String(DUEL_STALEMATE_MS / 1000);
 byId("rules-wall-warning").textContent = String(MAP_RULES.wallWarningMs / 1000);
+byId("rules-shrink-rounds").textContent = String(MAP_RULES.shrinkAfterRounds);
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
 
@@ -355,7 +358,12 @@ function paintKills(kills: KillEvent[] = []) {
 }
 
 function setMap(map: ArenaMap) {
-  byId("map-version").textContent = `地图 ${String(map.stage ?? map.revision).padStart(2, "0")}`;
+  const stage = map.stage ?? map.revision;
+  if (latestMapStage !== undefined && latestMapStage !== stage) {
+    resizeNotice = { label: stage < latestMapStage ? "地图已缩容" : "地图已扩容", until: performance.now() + 5000 };
+  }
+  latestMapStage = stage;
+  byId("map-version").textContent = `地图 ${String(stage).padStart(2, "0")}`;
   view.setMap(map);
 }
 
@@ -382,7 +390,7 @@ function setFrame(frame: ArenaFrame) {
   const terrain = byId("terrain-notice");
   const terrainText = frame.wallChange
     ? frame.running ? `下一轮换墙 · ${Math.ceil(frame.wallChange.remainingMs / 1000)} 秒` : "换墙预告已暂停"
-    : "";
+    : resizeNotice && performance.now() < resizeNotice.until ? resizeNotice.label : "";
   terrain.hidden = !terrainText;
   if (terrain.textContent !== terrainText) terrain.textContent = terrainText;
   view.setFrame(frame);
@@ -416,6 +424,8 @@ function connect() {
     if (state.type === "recent-scores") setRecentScores(state.scores);
     if (state.type === "player-deleted") void checkCurrentSession();
     if (state.type === "arena-reset") {
+      latestMapStage = undefined;
+      resizeNotice = undefined;
       view.resetMotion();
       refreshAdminRounds();
       void refreshStrategies(true);

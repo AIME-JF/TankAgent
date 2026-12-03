@@ -106,7 +106,8 @@ export class ArenaView {
   }
 
   setMap(map: ArenaMap) {
-    if (this.map && (this.map.width !== map.width || this.map.height !== map.height)) this.resetMotion();
+    if (this.map && (this.map.width !== map.width || this.map.height !== map.height
+      || this.map.layoutVersion !== map.layoutVersion)) this.resetMotion();
     this.map = map;
     this.schedule();
   }
