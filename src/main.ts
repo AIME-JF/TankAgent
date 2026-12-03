@@ -1,7 +1,7 @@
 import "./styles.css";
 import {
   BEACON_RULES, BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, ELO_RULES, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH,
-  PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
+  MIN_ROUND_PARTICIPATION_MS, PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
   type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type EloScore, type KillEvent, type RecentScore, type Score,
   type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
 } from "../shared/protocol.js";
@@ -31,6 +31,8 @@ const saveCode = byId<HTMLButtonElement>("save-code");
 const withdraw = byId<HTMLButtonElement>("withdraw");
 const authSubmit = byId<HTMLButtonElement>("auth-submit");
 const ranking = byId<HTMLTableSectionElement>("ranking");
+const scoreboard = byId("scoreboard");
+const rotationButton = byId<HTMLButtonElement>("ranking-rotation");
 const killFeed = byId<HTMLOListElement>("kill-feed");
 const historyPanel = byId("strategy-history");
 const historyVersion = byId<HTMLSelectElement>("strategy-version");
@@ -45,8 +47,12 @@ let ownScore: Score | null = null;
 let scores: Score[] = [];
 let recentScores: RecentScore[] = [];
 let eloScores: EloScore[] = [];
-type RankingView = "lifetime" | "recent" | "elo";
+const rankingModes = ["lifetime", "recent", "elo"] as const;
+type RankingView = typeof rankingModes[number];
 let rankingView: RankingView = "lifetime";
+let rotationTimer: number | undefined;
+let rotationPaused = false;
+let rankingHovered = false;
 let joinAfterLogin = false;
 let guidePrompt = "";
 let openingEditor = false;
@@ -68,6 +74,7 @@ let historyRequest = 0;
 const STRATEGY_REFRESH_MS = 5_000;
 const STRATEGY_SAMPLE_MS = 3 * ROUND_MS;
 const DIAGNOSTICS_REFRESH_MS = 3_000;
+const RANKING_ROTATION_MS = 12_000;
 const rankingNotes: Record<RankingView, { columns: number; empty: string; note: string }> = {
   lifetime: { columns: 5, empty: "还没有参赛坦克", note: "场均按已结算的参赛场次计算" },
   recent: { columns: 4, empty: "暂无完整结算的有效对局", note: `近 ${RECENT_ROUND_LIMIT} 场有效对局 · 100% 为同场均分` },
@@ -79,10 +86,17 @@ tankName.maxLength = MAX_TANK_NAME_LENGTH;
 byId("board-respawn").textContent = `${RESPAWN_MS / 1000} 秒复活`;
 byId("board-bounces").textContent = `炮弹最多反弹 ${PHYSICS.shotBounces} 次`;
 byId("rules-minutes").textContent = String(ROUND_MS / 60_000);
+byId("rules-health").textContent = String(PHYSICS.hitPoints);
+byId("rules-bounces").textContent = String(PHYSICS.shotBounces);
 byId("rules-respawn").textContent = String(RESPAWN_MS / 1000);
 byId("rules-stalemate").textContent = String(DUEL_STALEMATE_MS / 1000);
 byId("rules-wall-warning").textContent = String(MAP_RULES.wallWarningMs / 1000);
 byId("rules-shrink-rounds").textContent = String(MAP_RULES.shrinkAfterRounds);
+byId("rules-stage-capacity").textContent = String(MAP_RULES.tanksPerStage);
+byId("rules-min-participation").textContent = String(MIN_ROUND_PARTICIPATION_MS / 1000);
+byId("rules-ranking-interval").textContent = String(RANKING_ROTATION_MS / 1000);
+byId("rules-recent-limit").textContent = String(RECENT_ROUND_LIMIT);
+byId("rules-elo-start").textContent = String(ELO_RULES.initialRating);
 const beaconTimes = BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、");
 byId("rules-beacon").textContent = `试验玩法。至少 ${BEACON_RULES.minEntrants} 台坦克在场时，第 ${beaconTimes} 秒会尝试在地图中央附近刷新信标，场上同时最多一枚。受伤时拾取恢复 ${BEACON_RULES.heal} 点血，满血时拾取清空装填冷却，拾取本身不计分。`;
 
@@ -127,7 +141,7 @@ function paintDecision() {
   const tank = latestFrame?.tanks.find(tank => tank[0] === inspectedTankId);
   const decision = tank?.[6];
   let status = "";
-  if (inspectedTankId === undefined) status = "点地图上的坦克或击杀榜里的玩家查看。";
+  if (inspectedTankId === undefined) status = "点地图上的坦克或战绩榜里的玩家查看。";
   else if (!liveConnected || !latestFrame) status = "等待实时观战连接。";
   else if (!tank) status = "这台坦克目前不在场。";
   else if (!tank[4]) status = `复活倒计时 ${(tank[5] / 1000).toFixed(1)} 秒`;
@@ -288,13 +302,36 @@ function setEloScores(items: EloScore[]) {
 
 function showRanking(current: RankingView) {
   rankingView = current;
-  for (const mode of ["lifetime", "recent", "elo"] as const) {
+  for (const mode of rankingModes) {
     byId(`${mode}-ranking`).setAttribute("aria-pressed", String(mode === current));
     byId(`${mode}-columns`).hidden = mode !== current;
   }
   text("score-foot", rankingNotes[current].note);
   paintRanking();
   syncTankInspection();
+}
+
+function canRotateRanking() {
+  const focused = document.activeElement;
+  return !rotationPaused && !rankingHovered && !document.hidden &&
+    !(focused?.matches(":focus-visible") && scoreboard.contains(focused));
+}
+
+function syncRankingRotation(restart = false) {
+  const enabled = canRotateRanking();
+  if (!enabled || restart) {
+    window.clearTimeout(rotationTimer);
+    rotationTimer = undefined;
+  }
+  if (!enabled || rotationTimer !== undefined) return;
+  rotationTimer = window.setTimeout(() => {
+    rotationTimer = undefined;
+    if (canRotateRanking()) {
+      const next = (rankingModes.indexOf(rankingView) + 1) % rankingModes.length;
+      showRanking(rankingModes[next]);
+    }
+    syncRankingRotation();
+  }, RANKING_ROTATION_MS);
 }
 
 function paintRanking() {
@@ -647,9 +684,31 @@ window.setInterval(() => void refreshDiagnostics(), DIAGNOSTICS_REFRESH_MS);
 document.addEventListener("visibilitychange", () => void refreshDiagnostics());
 
 authButton.addEventListener("click", () => { joinAfterLogin = false; openAuth(); });
-for (const mode of ["lifetime", "recent", "elo"] as const) {
-  byId(`${mode}-ranking`).addEventListener("click", () => showRanking(mode));
+for (const mode of rankingModes) {
+  byId(`${mode}-ranking`).addEventListener("click", () => {
+    showRanking(mode);
+    syncRankingRotation(true);
+  });
 }
+rotationButton.addEventListener("click", () => {
+  rotationPaused = !rotationPaused;
+  rotationButton.textContent = rotationPaused ? "继续轮换" : "暂停轮换";
+  syncRankingRotation(true);
+});
+scoreboard.addEventListener("pointerenter", event => {
+  if (event.pointerType !== "mouse") return;
+  rankingHovered = true;
+  syncRankingRotation();
+});
+scoreboard.addEventListener("pointerleave", event => {
+  if (event.pointerType !== "mouse") return;
+  rankingHovered = false;
+  syncRankingRotation();
+});
+for (const event of ["focusin", "focusout"]) {
+  scoreboard.addEventListener(event, () => queueMicrotask(() => syncRankingRotation()));
+}
+document.addEventListener("visibilitychange", () => syncRankingRotation());
 canvas.addEventListener("click", event => inspectTank(view.pickTank(event.clientX, event.clientY)));
 byId("inspect-own").addEventListener("click", () => inspectTank(account?.id));
 historyVersion.addEventListener("change", syncHistoryButtons);
@@ -872,6 +931,7 @@ async function initialize() {
     setEloScores(initial.eloScores ?? []);
     if (Number.isInteger(initial.maxTanks) && initial.maxTanks !== DEFAULT_MAX_TANKS) paintGuide(initial.maxTanks);
   } catch { connection("正在连接", false); }
+  syncRankingRotation();
   connect();
   try {
     const state = await request<AuthSession>("/api/auth/session");
