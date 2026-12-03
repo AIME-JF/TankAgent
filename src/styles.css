@@ -23,6 +23,7 @@
   --arena-wall: #788ca9;
   --arena-ink: #142238;
   --arena-shot: #2856bc;
+  --arena-beacon: #087969;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
@@ -192,6 +193,7 @@ canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%
 }
 .board-mode { color: var(--ink); font-weight: 650; }
 .board-waiting { border-inline-start: 1px solid var(--line); padding-inline-start: 11px; }
+.beacon-notice { color: var(--arena-beacon); font-weight: 650; }
 .board-rules { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 13px; margin-inline-start: auto; }
 :root:fullscreen { overflow: auto; }
 :root:fullscreen .workspace, :root:fullscreen .site-inner { width: calc(100% - 32px); }

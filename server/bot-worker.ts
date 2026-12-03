@@ -100,7 +100,7 @@ function validate(code: string) {
     const self = { id: 1, x: 80, y: 80, angle: 0, hp: 2, reloadMs: 0 };
     const other = { id: 2, x: 120, y: 180, angle: 0.5, hp: 2 };
     for (const enemies of [[], [other]]) {
-      const { issue } = instance.run({ self, enemies, bullets: [], map: initialMap() }, BOT_LIMITS.validationMs);
+      const { issue } = instance.run({ self, enemies, bullets: [], map: initialMap(), beacon: null }, BOT_LIMITS.validationMs);
       if (issue?.kind === "timeout") throw new Error("算法在提交校验时超时。");
       if (issue?.kind === "exception") throw new Error(issue.message ? `算法在提交校验时抛错：${issue.message}` : "算法在提交校验时抛错。");
       if (issue) throw new Error("decide 必须及时返回 { move, turn, fire }。move 和 turn 取 -1、0 或 1，fire 是布尔值。");
@@ -134,7 +134,7 @@ process.on("message", (raw: BotRequest) => {
             instances.set(id, instance);
           }
           const { action, elapsedMs, issue } = instance.run({ self, enemies: visibleTanks.filter(tank => tank.id !== id),
-            bullets: raw.world.shots, map: raw.world.map, wallChange: raw.world.wallChange }, BOT_LIMITS.decisionMs);
+            bullets: raw.world.shots, map: raw.world.map, beacon: raw.world.beacon, wallChange: raw.world.wallChange }, BOT_LIMITS.decisionMs);
           if (action) response.actions.push([id, action]);
           response.readings.push([id, elapsedMs, issue]);
         } catch { response.readings.push([id, null, { kind: "load-error" }]); }

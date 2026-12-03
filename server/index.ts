@@ -326,7 +326,8 @@ const simulation = setInterval(() => {
     }
     const joined = change.participants.filter(id => !marked.has(id));
     dirty ||= arena.running || arena.save().tanks.some(tank => !tank.hp);
-    if (joined.length || change.victims.length || change.closed || change.repositioned || change.mapChanged || change.wallWarningChanged) {
+    if (joined.length || change.victims.length || change.closed || change.repositioned ||
+        change.mapChanged || change.wallWarningChanged || change.beaconChanged) {
       saveProgress(change.playingRound, () => {
         store.settle(change, joined);
       });
@@ -334,7 +335,7 @@ const simulation = setInterval(() => {
       if (change.closed) marked.clear();
       if (change.closed || change.credited.length) sendScores(change.closed);
       if (change.mapChanged) broadcast({ type: "map", map: arena.map });
-      if (change.mapChanged || change.wallWarningChanged) sendFrame();
+      if (change.mapChanged || change.wallWarningChanged || change.beaconChanged) sendFrame();
       dirty = false;
       lastCommit = now;
     }

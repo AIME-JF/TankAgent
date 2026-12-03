@@ -1,6 +1,6 @@
 import "./styles.css";
 import {
-  BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH,
+  BEACON_RULES, BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, frameTime, MAP_RULES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH,
   PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
   type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type KillEvent, type RecentScore, type Score,
   type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
@@ -76,6 +76,8 @@ byId("rules-respawn").textContent = String(RESPAWN_MS / 1000);
 byId("rules-stalemate").textContent = String(DUEL_STALEMATE_MS / 1000);
 byId("rules-wall-warning").textContent = String(MAP_RULES.wallWarningMs / 1000);
 byId("rules-shrink-rounds").textContent = String(MAP_RULES.shrinkAfterRounds);
+const beaconTimes = BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、");
+byId("rules-beacon").textContent = `试验玩法。至少 ${BEACON_RULES.minEntrants} 台坦克在场时，第 ${beaconTimes} 秒会尝试在地图中央附近刷新信标，场上同时最多一枚。受伤时拾取恢复 ${BEACON_RULES.heal} 点血，满血时拾取清空装填冷却，拾取本身不计分。`;
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
 
@@ -393,6 +395,12 @@ function setFrame(frame: ArenaFrame) {
     : resizeNotice && performance.now() < resizeNotice.until ? resizeNotice.label : "";
   terrain.hidden = !terrainText;
   if (terrain.textContent !== terrainText) terrain.textContent = terrainText;
+  const beacon = byId("beacon-notice");
+  const beaconText = frame.beacon ? "中央信标可拾取"
+    : frame.beaconPickup === "heal" ? `信标已拾取 · 恢复 ${BEACON_RULES.heal} 点血`
+    : frame.beaconPickup === "reload" ? "信标已拾取 · 装填就绪" : "";
+  beacon.hidden = !beaconText;
+  if (beacon.textContent !== beaconText) beacon.textContent = beaconText;
   view.setFrame(frame);
   paintKills(frame.kills);
   paintDecision();

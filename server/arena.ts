@@ -1,6 +1,6 @@
 import {
-  DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, encodeDecision, IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
-  type Action, type ArenaFrame, type ArenaMap, type BotWorld, type KillEvent, type Point, type ShotEvent, type ShotEventKind,
+  BEACON_RULES, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, encodeDecision, IDLE, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT,
+  type Action, type ArenaFrame, type ArenaMap, type Beacon, type BeaconBenefit, type BotWorld, type KillEvent, type Point, type ShotEvent, type ShotEventKind,
 } from "../shared/protocol.js";
 import { applyWallShift, circleContact, CONTACT_EPSILON, includeContact, initialMap, mapContact, needsTerrainUpdate,
   obstructed, planWallShift, updateRoundTerrain, type TerrainOccupant, type WallShift } from "./map.js";
@@ -12,6 +12,8 @@ const CONTACT_CLEARANCE = 1e-5;
 const SHOT_EVENT_WINDOW_MS = OBSERVER_INTERVAL_MS * 3;
 const KILL_FEED_MS = 5_000;
 const KILL_FEED_LIMIT = 4;
+const BEACON_NOTICE_MS = 2800;
+const BEACON_SPOT_OFFSETS = [0, -48, 48, -96, 96] as const;
 const DUEL_SAFE_DISTANCE = DUEL_MOVEMENT_RADIUS * 3;
 const DUEL_SAMPLE_MS = 200;
 const DUEL_STATIONARY_SPAN = 14;
@@ -68,6 +70,7 @@ export interface PersistedArena {
   hasFullRoundStats?: boolean;
   terrainPopulation?: TerrainPopulation;
   pendingWallShift?: ScheduledWallShift;
+  beacon?: Beacon;
 }
 
 function distanceSquared(a: Point, b: Point) {
@@ -144,6 +147,8 @@ export class Arena {
   private pendingWallShift?: ScheduledWallShift;
   private hasFullRoundStats: boolean;
   private terrainPopulation: TerrainPopulation;
+  private beacon?: Beacon;
+  private beaconPickup?: { benefit: BeaconBenefit; expiresAt: number };
   private readonly recentKills: { event: KillEvent; expiresAt: number }[] = [];
   map: ArenaMap;
 
@@ -156,6 +161,7 @@ export class Arena {
     const pending = saved?.pendingWallShift;
     if (pending?.applyAtMs === this.round * ROUND_MS && !needsTerrainUpdate(this.map, this.map.stage)) this.pendingWallShift = pending;
     for (const tank of saved?.tanks ?? []) this.tanks.set(tank.id, tank);
+    if (this.entrants >= BEACON_RULES.minEntrants) this.beacon = saved?.beacon;
     this.terrainPopulation = saved?.terrainPopulation
       ? { ...saved.terrainPopulation, peakEntrants: Math.max(saved.terrainPopulation.peakEntrants, this.entrants) }
       : { peakEntrants: this.entrants, lowRounds: 0, fullRound: this.elapsedMs % ROUND_MS === 0 };
@@ -178,6 +184,7 @@ export class Arena {
 
   leave(id: number) {
     if (this.tanks.delete(id)) this.duel = undefined;
+    if (this.entrants < BEACON_RULES.minEntrants) this.beacon = undefined;
     this.moves.delete(id);
     if (this.running) {
       this.shots = this.shots.filter(shot => shot.ownerId !== id || this.endShot(shot, this.elapsedMs));
@@ -201,7 +208,7 @@ export class Arena {
   save(): PersistedArena {
     return { map: this.map, elapsedMs: this.elapsedMs, tanks: [...this.tanks.values()], shots: this.shots,
       nextShotId: this.nextShotId, pendingWallShift: this.pendingWallShift, hasFullRoundStats: this.hasFullRoundStats,
-      terrainPopulation: this.terrainPopulation };
+      terrainPopulation: this.terrainPopulation, beacon: this.beacon };
   }
 
   private wallChange() {
@@ -227,6 +234,8 @@ export class Arena {
       wallChange: this.wallChange(),
       ...(shotEvents.length ? { shotEvents } : {}),
       ...(kills.length ? { kills } : {}),
+      ...(this.beacon ? { beacon: this.beacon } : {}),
+      ...(this.beaconPickup && this.beaconPickup.expiresAt > now ? { beaconPickup: this.beaconPickup.benefit } : {}),
       ...(this.repositionedAtMs === undefined ? {} : { repositionedAtMs: this.repositionedAtMs }),
     };
   }
@@ -238,6 +247,7 @@ export class Arena {
         .map(({ id, x, y, angle, hp, reloadMs }) => ({ id, x, y, angle, hp, reloadMs })),
       shots: this.shots.map(s => ({ x: s.x, y: s.y, angle: Math.atan2(s.vy, s.vx), ownerId: s.ownerId,
         id: s.id, bouncesLeft: shotBounces - s.bounces })),
+      beacon: this.beacon ?? null,
       wallChange: this.wallChange(),
     };
   }
@@ -248,6 +258,7 @@ export class Arena {
     const victims: number[] = [];
     const credited: KillCredit[] = [];
     let repositioned = false;
+    let beaconChanged = false;
     const participants = this.running ? [...this.tanks.keys()] : [];
     for (const tank of this.tanks.values()) {
       if (tank.hp) continue;
@@ -265,6 +276,7 @@ export class Arena {
       }
       this.shots = this.shots.filter(shot => this.advanceShot(shot, live, victims, credited));
       this.elapsedMs += STEP_MS;
+      beaconChanged = this.advanceBeacon(before, live);
       if (isDuel && live.every(tank => tank.hp > 0)) repositioned = this.checkDuel(live);
       else this.duel = undefined;
       const cutoff = this.elapsedMs - SHOT_EVENT_WINDOW_MS;
@@ -272,11 +284,63 @@ export class Arena {
     }
     const closed = this.round !== playingRound;
     const hasFullRoundStats = this.hasFullRoundStats;
-    if (closed) this.hasFullRoundStats = true;
+    if (closed) {
+      this.hasFullRoundStats = true;
+      beaconChanged ||= !!this.beacon;
+      this.beacon = undefined;
+    }
     const terrainChange = this.advanceTerrain(before, closed);
     const mapChanged = terrainChange === "map";
-    return { playingRound, participants, closed, hasFullRoundStats, mapChanged,
+    return { playingRound, participants, closed, hasFullRoundStats, mapChanged, beaconChanged,
       wallWarningChanged: terrainChange === "warning", victims, credited, repositioned };
+  }
+
+  private advanceBeacon(before: number, tanks: Tank[]) {
+    if (this.entrants < BEACON_RULES.minEntrants) return false;
+    const { beacon } = this;
+    if (beacon) {
+      const reach = (tankRadius + beacon.radius) ** 2;
+      let closest: Tank | undefined;
+      let bestDistance = Infinity;
+      for (const tank of tanks) {
+        if (!tank.hp) continue;
+        const distance = distanceSquared(tank, beacon);
+        if (distance > reach || distance > bestDistance || (distance === bestDistance && closest && tank.id > closest.id)) continue;
+        closest = tank;
+        bestDistance = distance;
+      }
+      if (!closest) return false;
+      const benefit = closest.hp < hitPoints ? "heal" : "reload";
+      if (benefit === "heal") closest.hp = Math.min(hitPoints, closest.hp + BEACON_RULES.heal);
+      else closest.reloadMs = 0;
+      this.beacon = undefined;
+      this.beaconPickup = { benefit, expiresAt: performance.now() + BEACON_NOTICE_MS };
+      return true;
+    }
+
+    const roundElapsed = before % ROUND_MS;
+    if (!BEACON_RULES.spawnAtMs.some(time => roundElapsed < time && roundElapsed + STEP_MS >= time)) return false;
+    this.beacon = this.findBeaconSpot(tanks);
+    return !!this.beacon;
+  }
+
+  private findBeaconSpot(tanks: readonly Tank[]): Beacon | undefined {
+    const center = { x: this.map.width / 2, y: this.map.height / 2 };
+    const clearance = BEACON_RULES.radius + tankRadius + 8;
+    let beacon: Beacon | undefined;
+    let bestDistance = Infinity;
+    for (const dx of BEACON_SPOT_OFFSETS) {
+      for (const dy of BEACON_SPOT_OFFSETS) {
+        const distance = dx * dx + dy * dy;
+        if (distance >= bestDistance) continue;
+        const point = { x: center.x + dx, y: center.y + dy };
+        if (obstructed(this.map, point.x, point.y, clearance)
+          || tanks.some(tank => tank.hp > 0 && distanceSquared(tank, point) <= clearance ** 2)) continue;
+        beacon = { ...point, radius: BEACON_RULES.radius };
+        bestDistance = distance;
+      }
+    }
+    return beacon;
   }
 
   private advanceTerrain(before: number, closed: boolean) {

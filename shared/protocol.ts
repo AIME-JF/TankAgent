@@ -19,9 +19,12 @@ export const MAP_RULES = {
   initialWidth: 1080, initialHeight: 560, tanksPerStage: 5, growWidth: 192, growHeight: 96,
   shrinkAfterRounds: 3, wallWarningMs: 3_000, wallThickness: 8, mainLaneWidth: 64,
 } as const;
+export const BEACON_RULES = { minEntrants: 3, spawnAtMs: [35_000, 75_000], radius: 20, heal: 1 } as const;
 export const BOT_LIMITS = { memoryBytes: 2 * 1024 * 1024, stackBytes: 128 * 1024, loadMs: 45, decisionMs: 3, validationMs: 20 } as const;
 
 export interface Point { x: number; y: number }
+export interface Beacon extends Point { radius: number }
+export type BeaconBenefit = "heal" | "reload";
 export interface Wall extends Point { width: number; height: number }
 export interface ArenaMap { width: number; height: number; stage: number; revision: number; walls: Wall[]; layoutVersion?: number }
 export interface WallChangeNotice { remove: Wall; add: Wall; remainingMs: number }
@@ -45,12 +48,13 @@ export function decodeDecision(decision: number): Action & { cooling: boolean } 
 export interface BotTank extends Point { id: number; angle: number; hp: number }
 export interface BotSelf extends BotTank { reloadMs: number }
 export interface BotShot extends Point { angle: number; ownerId: number; id: number; bouncesLeft: number }
-export interface BotWorld { map: ArenaMap; tanks: BotSelf[]; shots: BotShot[]; wallChange?: WallChangeNotice }
+export interface BotWorld { map: ArenaMap; tanks: BotSelf[]; shots: BotShot[]; beacon: Beacon | null; wallChange?: WallChangeNotice }
 export interface BotState {
   self: BotSelf;
   enemies: BotTank[];
   bullets: BotShot[];
   map: ArenaMap;
+  beacon: Beacon | null;
   wallChange?: WallChangeNotice;
 }
 
@@ -122,6 +126,8 @@ export interface ArenaFrame {
   shots: ShotFrame[];
   shotEvents?: ShotEvent[];
   kills?: KillEvent[];
+  beacon?: Beacon;
+  beaconPickup?: BeaconBenefit;
   repositionedAtMs?: number;
   wallChange?: WallChangeNotice;
 }

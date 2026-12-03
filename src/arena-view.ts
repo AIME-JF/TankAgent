@@ -1,5 +1,5 @@
 import { frameTime, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, SHOT_EVENT,
-  type ArenaFrame, type ArenaMap, type Point, type Score, type TankFrame, type WallChangeNotice } from "../shared/protocol.js";
+  type ArenaFrame, type ArenaMap, type Beacon, type Point, type Score, type TankFrame, type WallChangeNotice } from "../shared/protocol.js";
 
 function mix(a: number, b: number, t: number) { return a + (b - a) * t; }
 
@@ -57,7 +57,7 @@ function arenaColors(canvas: HTMLCanvasElement) {
   const color = (name: string) => style.getPropertyValue(`--arena-${name}`).trim();
   return {
     outside: color("outside"), paper: color("paper"), grid: color("grid"), major: color("major"),
-    border: color("border"), wall: color("wall"), ink: color("ink"), shot: color("shot"),
+    border: color("border"), wall: color("wall"), ink: color("ink"), shot: color("shot"), beacon: color("beacon"),
   };
 }
 
@@ -212,6 +212,7 @@ export class ArenaView {
       const elapsed = animateWarning ? Math.min(sinceFrame, OBSERVER_INTERVAL_MS, warning.remainingMs) : 0;
       this.drawWallWarning(warning, scale, elapsed);
     }
+    if (frame?.beacon && this.frameMapRevision === map.revision) this.drawBeacon(frame.beacon, scale, now);
     const progress = this.playbackMs ? Math.max(0, Math.min(1, (now - this.receivedAt) / this.playbackMs)) : 1;
     if (frame && this.shotPaths) {
       const time = mix(this.previousTime, frameTime(frame), progress);
@@ -233,6 +234,37 @@ export class ArenaView {
     }
     ctx.restore();
     if ((frame && progress < 1) || (animateWarning && sinceFrame < Math.min(warning.remainingMs, OBSERVER_INTERVAL_MS))) this.schedule();
+  }
+
+  private drawBeacon({ x, y, radius }: Beacon, scale: number, now: number) {
+    const { ctx, colors } = this;
+    const motion = this.reducedMotion.matches ? 0 : (now % 1400) / 1400;
+    ctx.save();
+    ctx.fillStyle = colors.beacon;
+    ctx.strokeStyle = colors.beacon;
+    ctx.lineWidth = 1.5 / scale;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.globalAlpha = .15;
+    ctx.fill();
+    ctx.globalAlpha = .94;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(x, y, radius + Math.max(3, 2 / scale) + motion * 10, 0, Math.PI * 2);
+    ctx.globalAlpha = .6 - motion * .5;
+    ctx.stroke();
+
+    const cross = Math.max(radius * .35, 4 / scale);
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 2 / scale;
+    ctx.beginPath();
+    ctx.moveTo(x - cross, y);
+    ctx.lineTo(x + cross, y);
+    ctx.moveTo(x, y - cross);
+    ctx.lineTo(x, y + cross);
+    ctx.stroke();
+    ctx.restore();
   }
 
   private drawShot(ownerId: number, { x, y }: Point, scale: number, tail?: Point) {

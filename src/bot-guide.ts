@@ -1,5 +1,5 @@
 import {
-  BOT_LIMITS, DECISION_INTERVAL_MS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, MAP_RULES, MAX_CODE_LENGTH,
+  BEACON_RULES, BOT_LIMITS, DECISION_INTERVAL_MS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, MAP_RULES, MAX_CODE_LENGTH,
   MAX_DECISION_BATCH_MS, MIN_ROUND_PARTICIPATION_MS, PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
 } from "../shared/protocol.js";
 
@@ -160,10 +160,11 @@ export function guide(maxTanks: number): GuideSection[] {
     {
       title: "状态与动作",
       lines: [
-        "state = { self, enemies, bullets, map, wallChange? }。self 为 { id, x, y, angle, hp, reloadMs }，reloadMs 是剩余装填毫秒数，0 表示可以尝试开火。enemies 可能为空，每个对手仍为 { id, x, y, angle, hp }。",
+        "state = { self, enemies, bullets, map, beacon, wallChange? }。self 为 { id, x, y, angle, hp, reloadMs }，reloadMs 是剩余装填毫秒数，0 表示可以尝试开火。enemies 可能为空，每个对手仍为 { id, x, y, angle, hp }。",
         "bullets 包含所有在飞行的炮弹，包括自己的炮弹。每颗为 { x, y, angle, ownerId, id, bouncesLeft }，id 在该炮弹的整个飞行过程中保持不变，ownerId 是发射者的坦克 ID。angle 是当前速度方向，反弹后会更新。bouncesLeft 是剩余可反弹次数，0 表示下次触墙时炮弹消失。字段扩展保留了旧策略所用的所有字段。",
         "map 为 { width, height, stage, revision, walls }。stage 是地图档位，revision 是当前地形版本。墙体为 { x, y, width, height } 的轴对齐矩形，x、y 是左上角。世界原点位于地图左上角，x 向右、y 向下。角度使用弧度，0 朝右，π/2 朝下，正角度顺时针。",
         "换墙预告期间，wallChange 为 { remove, add, remainingMs }。remove 和 add 是将撤下、将出现的墙位，remainingMs 是预告剩余的有效对战毫秒数。实际碰撞使用 map.walls。",
+        "beacon 为 { x, y, radius } 或 null。存在时可以用当前地图规划绕墙路线；距离信标中心不超过坦克半径加信标半径的存活坦克可拾取。同一步中有多个坦克触及时，离中心最近的优先。",
         "始终返回 { move, turn, fire }。move 只取 -1（后退）、0（停）、1（前进）；turn 只取 -1（逆时针转）、0（不转）、1（顺时针转）；fire 必须是布尔值。可以在同一动作中移动、转向和请求开火。",
       ],
     },
@@ -176,6 +177,7 @@ export function guide(maxTanks: number): GuideSection[] {
         `初始地图 ${m.initialWidth} × ${m.initialHeight}，墙体厚 ${m.wallThickness} 单位。T 形、折线和凹形掩体之间保留中央通路和外围绕行路线，主通道净宽至少 ${m.mainLaneWidth} 单位。每 ${m.tanksPerStage} 台为一档，每档尺寸差 ${m.growWidth} × ${m.growHeight}。`,
         `开局最多调整一档。达到扩容人数时下一场扩一档；连续 ${m.shrinkAfterRounds} 个完整场次的最高在场人数都能容纳在下一小档时，下一场缩一档。场内任何时候超过下一小档容量，就从后续完整场次重新累计。地图改变时，只有与新墙或新边界冲突的坦克会移位，安全位置上的炮弹会继续飞行。`,
         `同档内只允许一面短墙在预设掩体位置之间换位。每轮结束前 ${m.wallWarningMs / 1000} 秒尝试预告，新一轮开场时检测坦克、炮弹和地图连通性，安全才会生效。根据 revision 检测实际地形更新，丢弃旧路径和墙体缓存。`,
+        `中央信标是试验玩法。至少 ${BEACON_RULES.minEntrants} 台坦克参赛时，每场第 ${BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、")} 秒尝试在地图中央附近刷新一枚半径 ${BEACON_RULES.radius} 的信标，已有信标时跳过。拾取后消失，受伤坦克恢复 ${BEACON_RULES.heal} 点血，满血坦克的装填时间清零。场次结束或人数低于门槛时收回未拾取的信标。拾取没有额外积分。`,
       ],
     },
     {
