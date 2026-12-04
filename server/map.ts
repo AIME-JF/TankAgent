@@ -3,7 +3,10 @@ import { MAP_RULES, MAP_THEMES, PHYSICS, type ArenaMap, type Point, type Wall } 
 const WALL_MARGIN = 36;
 const LAYOUT_VERSION = 4;
 const THEME_COUNT = MAP_THEMES.length;
-const { initialWidth, initialHeight, growWidth, growHeight, wallThickness, mainLaneWidth } = MAP_RULES;
+const {
+  initialWidth, initialHeight, growWidth, growHeight, multiplayerExtraWidth, multiplayerExtraHeight,
+  wallThickness, mainLaneWidth,
+} = MAP_RULES;
 
 const horizontal = (left: number, right: number, y: number): Wall => {
   const l = Math.round(Math.min(left, right));
@@ -55,8 +58,17 @@ interface ThemeGeometry {
 
 const geometryCache = new Map<string, ThemeGeometry>();
 
-export function stageSize(stage: number) {
+function legacyStageSize(stage: number) {
   return { width: initialWidth + (stage - 1) * growWidth, height: initialHeight + (stage - 1) * growHeight };
+}
+
+export function stageSize(stage: number) {
+  const { width, height } = legacyStageSize(stage);
+  return stage > 1 ? { width: width + multiplayerExtraWidth, height: height + multiplayerExtraHeight } : { width, height };
+}
+
+function matchesSize(map: ArenaMap, { width, height }: { width: number; height: number }) {
+  return map.width === width && map.height === height;
 }
 
 function normalizeTheme(theme: number | undefined) {
@@ -123,13 +135,12 @@ function tryAddPair(walls: Wall[], moduleWalls: readonly Wall[], width: number, 
   return true;
 }
 
-function themeGeometry(stage: number, rawTheme?: number): ThemeGeometry {
+function themeGeometry(stage: number, rawTheme?: number, { width, height } = stageSize(stage)): ThemeGeometry {
   const theme = normalizeTheme(rawTheme);
-  const key = `${stage}:${theme}`;
+  const key = `${stage}:${theme}:${width}x${height}`;
   const cached = geometryCache.get(key);
   if (cached) return cached;
 
-  const { width, height } = stageSize(stage);
   const cx = Math.round(width / 2);
   const cy = Math.round(height / 2);
   const rx = width / 2 - 104;
@@ -302,12 +313,16 @@ export function initialMap(theme = 0): ArenaMap {
 }
 
 export function needsTerrainUpdate(map: ArenaMap, stage: number, theme = map.theme ?? 0) {
-  const { width, height } = stageSize(stage);
   return map.layoutVersion !== LAYOUT_VERSION
     || map.stage !== stage
     || normalizeTheme(map.theme) !== normalizeTheme(theme)
-    || map.width !== width
-    || map.height !== height;
+    || !matchesSize(map, stageSize(stage));
+}
+
+export function needsImmediateTerrainUpdate(map: ArenaMap) {
+  // Keep a saved round on its existing board until the next round begins.
+  return map.layoutVersion !== LAYOUT_VERSION
+    || (!matchesSize(map, stageSize(map.stage)) && !matchesSize(map, legacyStageSize(map.stage)));
 }
 
 export function obstructed(map: ArenaMap, x: number, y: number, radius: number) {
@@ -471,11 +486,11 @@ export function updateRoundTerrain(
 }
 
 export function applyWallShift(map: ArenaMap, shift: WallShift) {
-  if (needsTerrainUpdate(map, map.stage)) return;
+  if (needsImmediateTerrainUpdate(map)) return;
   const { index, remove, add } = shift;
   const previous = map.walls[index];
   if (!previous || !sameWall(previous, remove) || sameWall(remove, add)) return;
-  const geometry = themeGeometry(map.stage, map.theme);
+  const geometry = themeGeometry(map.stage, map.theme, map);
   if (![remove, add].every(wall => geometry.slots.some(slot => sameWall(slot, wall)))) return;
   const others = map.walls.filter((_, at) => at !== index);
   if (!clearSlot(add, others, geometry.lanes, map.width, map.height)) return;
@@ -487,8 +502,8 @@ export function applyWallShift(map: ArenaMap, shift: WallShift) {
 }
 
 export function planWallShift(map: ArenaMap, tankOccupants: readonly Point[]): WallShift | undefined {
-  if (needsTerrainUpdate(map, map.stage)) return;
-  const { slots } = themeGeometry(map.stage, map.theme);
+  if (needsImmediateTerrainUpdate(map)) return;
+  const { slots } = themeGeometry(map.stage, map.theme, map);
   const movableIndices: number[] = [];
   for (let index = 0; index < map.walls.length; index++) {
     if (slots.some(slot => sameWall(slot, map.walls[index]))) movableIndices.push(index);

@@ -1,5 +1,5 @@
 import { getQuickJS, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime } from "quickjs-emscripten";
-import { BOT_LIMITS, type Action, type BotIssue, type BotState, type Direction } from "../shared/protocol.js";
+import { BOT_LIMITS, type Action, type BotIssue, type BotState, type Direction, type Point } from "../shared/protocol.js";
 import type { BotRequest, BotResponse } from "./bots.js";
 import { initialMap } from "./map.js";
 
@@ -150,6 +150,18 @@ function validate(code: string) {
   } finally { instance.dispose(); }
 }
 
+function nearestBeacon<T extends Point>(beacons: readonly T[], self: Point) {
+  let nearest: T | undefined;
+  let closestDistance = Infinity;
+  for (const beacon of beacons) {
+    const distance = (beacon.x - self.x) ** 2 + (beacon.y - self.y) ** 2;
+    if (distance >= closestDistance) continue;
+    nearest = beacon;
+    closestDistance = distance;
+  }
+  return nearest;
+}
+
 process.on("message", (raw: BotRequest) => {
   const response: BotResponse = { requestId: raw.requestId };
   try {
@@ -163,7 +175,10 @@ process.on("message", (raw: BotRequest) => {
       }
       response.actions = [];
       response.readings = [];
-      const visibleTanks = raw.world.tanks.map(({ reloadMs: _r, overdriveMs: _o, ricochetMs: _ri, shieldMs: _s, ...tank }) => tank);
+      const { beacons, beaconPreviews, laserWarnings, mines } = raw.world;
+      const visibleTanks = raw.world.tanks.map(
+        ({ reloadMs: _r, overdriveMs: _o, ricochetMs: _ri, shieldMs: _s, beaconPickupCooldownMs: _b, weapon: _w, ...tank }) => tank,
+      );
       for (const { id, code } of raw.programs) {
         const self = raw.world.tanks.find(tank => tank.id === id);
         if (!self) continue;
@@ -180,8 +195,12 @@ process.on("message", (raw: BotRequest) => {
             enemies: visibleTanks.filter(tank => tank.id !== id),
             bullets: raw.world.shots,
             map: raw.world.map,
-            beacon: raw.world.beacon,
-            ...(raw.world.beaconPreview ? { beaconPreview: raw.world.beaconPreview } : {}),
+            beacon: beacons ? nearestBeacon(beacons, self) ?? null : raw.world.beacon,
+            beaconPreview: beaconPreviews ? nearestBeacon(beaconPreviews, self) : raw.world.beaconPreview,
+            beacons,
+            beaconPreviews,
+            laserWarnings,
+            mines,
             wallChange: raw.world.wallChange,
           }, BOT_LIMITS.decisionMs);
           if (action) response.actions.push([id, action]);

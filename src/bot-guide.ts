@@ -1,6 +1,6 @@
 import {
   BEACON_RULES, BOT_LIMITS, DECISION_INTERVAL_MS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, ELO_RULES, MAP_RULES, MAP_THEMES, MAX_CODE_LENGTH,
-  MAX_DECISION_BATCH_MS, MIN_ROUND_PARTICIPATION_MS, PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
+  MAX_DECISION_BATCH_MS, MIN_ROUND_PARTICIPATION_MS, PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS, WEAPON_RULES,
 } from "../shared/protocol.js";
 
 const ESCAPE_AFTER_MS = 2000;
@@ -129,6 +129,7 @@ function decide(state) {
 export function guide(maxTanks: number): GuideSection[] {
   const p = PHYSICS;
   const m = MAP_RULES;
+  const { scatter, laser, mine } = WEAPON_RULES;
   return [
     {
       title: "生成要求",
@@ -171,11 +172,15 @@ export function guide(maxTanks: number): GuideSection[] {
     {
       title: "状态与动作",
       lines: [
-        "state = { self, enemies, bullets, map, beacon, beaconPreview?, wallChange? }。self 为 { id, x, y, angle, hp, reloadMs, streak?, overdriveMs?, ricochetMs?, shieldMs? }，reloadMs 是剩余装填毫秒数，0 表示可以尝试开火。enemies 可能为空，每个对手为 { id, x, y, angle, hp, streak? }。",
-        "bullets 包含所有在飞行的炮弹，包括自己的炮弹。每颗为 { x, y, angle, ownerId, id, bouncesLeft }，id 在该炮弹的整个飞行过程中保持不变，ownerId 是发射者的坦克 ID。angle 是当前速度方向，反弹后会更新。bouncesLeft 是剩余可反弹次数，0 表示下次触墙时炮弹消失。字段扩展保留了旧策略所用的所有字段。",
-        "map 为 { width, height, stage, revision, walls, theme? }。stage 是地图档位，theme 是地图主题编号，revision 是当前地形版本。墙体为 { x, y, width, height } 的轴对齐矩形，x、y 是左上角。世界原点位于地图左上角，x 向右、y 向下。角度使用弧度，0 朝右，π/2 朝下，正角度顺时针。",
+        "state = { self, enemies, bullets, map, beacon, beaconPreview?, beacons?, beaconPreviews?, wallChange?, laserWarnings?, mines? }。self 为 { id, x, y, angle, hp, reloadMs, streak?, weapon?, beaconPickupCooldownMs?, overdriveMs?, ricochetMs?, shieldMs? }。enemies 可能为空，每个对手为 { id, x, y, angle, hp, streak? }。",
+        "reloadMs 和 beaconPickupCooldownMs 分别是装填和多人局信标拾取冷却的剩余毫秒数。weapon 取 'scatter'、'laser' 或 'mine'，缺省表示没有持有武器。装填为 0 时可以尝试开火，持有武器时会优先使用武器。拾取要求未持有武器且冷却缺省或为 0。",
+        "bullets 包含所有在飞行的炮弹，包括自己的炮弹。每颗为 { x, y, angle, ownerId, id, bouncesLeft, weapon? }，散弹子弹额外带有 weapon: 'scatter'。id 在该炮弹的整个飞行过程中保持不变，ownerId 是发射者的坦克 ID。angle 是当前速度方向，反弹后会更新。bouncesLeft 是剩余可反弹次数，0 表示下次触墙时炮弹消失。",
+        "map 为 { width, height, stage, revision, walls, theme?, layoutVersion? }。stage 是地图档位，theme 是地图主题编号，revision 是当前地形版本，layoutVersion 是地形生成规则版本。墙体为 { x, y, width, height } 的轴对齐矩形，x、y 是左上角。世界原点位于地图左上角，x 向右、y 向下。角度使用弧度，0 朝右，π/2 朝下，正角度顺时针。",
         "换墙预告期间，wallChange 为 { remove, add, remainingMs }。remove 和 add 是将撤下、将出现的墙位，remainingMs 是预告剩余的有效对战毫秒数。实际碰撞使用 map.walls。",
-        "beacon 为 { x, y, radius, kind?, remainingMs? } 或 null，kind 取 'shield'（护盾整备）、'overdrive'（狂暴超载）或 'ricochet'（高能折射），remainingMs 是信标消散前的剩余毫秒数；刷新前 3 秒会提供 beaconPreview = { x, y, radius, kind, remainingMs } 预告落点。距离信标中心不超过坦克半径加信标半径的存活坦克可拾取；同一步多个坦克触及时，离中心最近的优先。",
+        "beacon 是离当前坦克最近的在场信标，格式为 { x, y, radius, kind?, remainingMs?, lifetimeMs? }，无信标时为 null。统一武器信标的 kind 为 'weapon'，remainingMs 和 lifetimeMs 分别是消散前剩余时间和总寿命，单位为毫秒。beaconPreview 是最近的落点预告，格式为 { x, y, radius, kind, remainingMs }，remainingMs 表示距刷新还有多久。",
+        "beacons 和 beaconPreviews 是可选数组，包含全部在场信标和落点预告，元素格式与单对象字段相同。可用 beacons ?? (beacon ? [beacon] : []) 兼容旧快照，预告数组也可同样回退。存活坦克进入信标半径加坦克半径的范围，且拾取冷却已结束时可以拾取。同一步有多台合格坦克触及时，离信标中心最近的优先。",
+        "laserWarnings 为可选数组，每项为 { id, ownerId, x, y, endX, endY, remainingMs }。坐标是预警线的起点和终点，remainingMs 是距离发射的剩余毫秒数。mines 为可选数组，每项为 { id, ownerId, x, y, triggerRadius, blastRadius, armedInMs, remainingMs }。armedInMs 为 0 表示地雷已武装，remainingMs 是其消散前的剩余毫秒数。可用 laserWarnings ?? [] 和 mines ?? [] 兼容旧快照。",
+        "旧策略可以继续使用原有字段参赛。overdriveMs、ricochetMs、shieldMs 和旧信标类别仍可能出现在升级前的剩余状态中，分别对应狂暴超载、高能折射和能量护盾。",
         "比赛计时、排行榜、私有诊断和历史策略仅供页面查看，state 只提供上述战场数据。策略可以依据当前状态做决策。",
         "始终返回 { move, turn, fire }。move 只取 -1（后退）、0（停）、1（前进）；turn 只取 -1（逆时针转）、0（不转）、1（顺时针转）；fire 必须是布尔值。可以在同一动作中移动、转向和请求开火。",
       ],
@@ -184,12 +189,23 @@ export function guide(maxTanks: number): GuideSection[] {
       title: "物理与地图",
       lines: [
         `服务器每 ${p.stepMs} 毫秒推进物理，按转向、移动、尝试开火的顺序执行。坦克半径 ${p.tankRadius}，前进和后退速度均为 ${p.moveSpeed} 坐标单位/秒，转速 ${p.turnSpeed} 弧度/秒。车身与炮口共用一个方向。坦克沿完整方向移到接触点，再用该步剩余的位移沿接触面滑动，不能穿过墙、边界或其他坦克。`,
-        `通常装填需要 ${p.reloadMs} 毫秒，出生后首炮冷却 ${p.spawnReloadMs} 毫秒，满血时拾取信标可立即清空冷却。持续返回 fire: true 会在冷却完成后尝试开火。炮弹从车体中心沿朝向偏移 ${p.muzzleOffset} 个单位生成；炮口被阻挡时也会消耗本次冷却。`,
+        `通常装填需要 ${p.reloadMs} 毫秒，出生后首炮冷却 ${p.spawnReloadMs} 毫秒。持续返回 fire: true 会在冷却完成后尝试开火。普通炮弹从车体中心沿朝向偏移 ${p.muzzleOffset} 个单位生成，炮口被阻挡时也会消耗本次冷却。`,
         `炮弹速度 ${p.shotSpeed} 单位/秒、半径 ${p.shotRadius}，寿命约 ${p.shotAgeMs / 1000} 秒。碰墙或边界最多反弹 ${p.shotBounces} 次，下一次碰撞时消失。撞竖面反转 x 方向，撞横面反转 y 方向，擦到墙角按接触法线反射。炮弹命中首个触及的坦克后消失；自己的炮弹至少反弹一次后也能打中自己。`,
-        `初始地图 ${m.initialWidth} × ${m.initialHeight}，墙体厚 ${m.wallThickness} 单位。${MAP_THEMES.length} 套中心点对称主题地图（${MAP_THEMES.join("、")}）按场次轮换，随档位向全图四周均衡扩展掩体，外围绕行路线与掩体间主通道净宽至少 ${m.mainLaneWidth} 单位。每 ${m.tanksPerStage} 台为一档，每档尺寸差 ${m.growWidth} × ${m.growHeight}。`,
+        `初始地图 ${m.initialWidth} × ${m.initialHeight}，每 ${m.tanksPerStage} 台为一档。第二档为 ${m.initialWidth + m.growWidth + m.multiplayerExtraWidth} × ${m.initialHeight + m.growHeight + m.multiplayerExtraHeight}，之后每档增加 ${m.growWidth} × ${m.growHeight}。墙体厚 ${m.wallThickness} 单位。${MAP_THEMES.length} 套中心点对称主题地图（${MAP_THEMES.join("、")}）按场次轮换，随档位向全图四周均衡扩展掩体，外围绕行路线与掩体间主通道净宽至少 ${m.mainLaneWidth} 单位。`,
         `结算或首场开局在场人数超过当前档容量时，直接扩至匹配人数的档位；连续 ${m.shrinkAfterRounds} 个完整场次的最高在场人数都能容纳在下一小档时，下一场缩一档。场内任何时候超过下一小档容量，就从后续完整场次重新累计。地图切换或换墙时，重叠坦克优先沿最短安全方向平滑推离，安全位置上的炮弹继续飞行。`,
         `每场第 ${m.wallShiftAtMs.map(ms => ms / 1000).join("、")} 秒触发动态掩体换位，提前 ${m.wallWarningMs / 1000} 秒通过 wallChange 预告旧墙与新墙位置并准时生效。根据 revision 检测实际地形更新，丢弃旧路径和墙体缓存。`,
-        `战术信标与决胜时刻：至少 ${BEACON_RULES.minEntrants} 台坦克参赛时，每场第 ${BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、")} 秒刷新半径 ${BEACON_RULES.radius} 的战术信标（提前 ${BEACON_RULES.previewMs / 1000} 秒通过 beaconPreview 预告落点，刷新后持续 ${BEACON_RULES.lifetimeMs / 1000} 秒未拾取则消散；双车局优先等距中场刷新）。护盾整备（shield）受伤回 1 血、满血赋予持续 ${BEACON_RULES.shieldMs / 1000} 秒的第 ${BEACON_RULES.maxShieldHp} 点能量护盾并清冷却；狂暴超载（overdrive）清冷却并在 ${BEACON_RULES.overdriveMs / 1000} 秒内射速翻倍、移速提升 22%；高能折射（ricochet）清冷却并在 ${BEACON_RULES.ricochetMs / 1000} 秒内弹速提至 ${BEACON_RULES.ricochetSpeed}、反弹上限增至 ${BEACON_RULES.ricochetBounces} 次。每场最后 20 秒进入决胜时刻，全场装填提速 25%。`,
+        "每场最后 20 秒进入决胜时刻，全场装填提速 25%。",
+      ],
+    },
+    {
+      title: "武器信标",
+      lines: [
+        `投放模式按每场开局在场人数确定。${BEACON_RULES.minEntrants}–${BEACON_RULES.multiMinEntrants - 1} 台的对局在第 ${BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、")} 秒各刷新一个信标，每个持续 ${BEACON_RULES.lifetimeMs / 1000} 秒。双车局优先在双方等距的中场刷新。`,
+        `开局至少 ${BEACON_RULES.multiMinEntrants} 台时，第 ${BEACON_RULES.multiSpawnAtMs.map(ms => ms / 1000).join("、")} 秒分别开始投放一组两个信标，落在地图两侧的随机点，第二个晚 ${BEACON_RULES.multiStaggerMs / 1000} 秒刷新。每个持续 ${BEACON_RULES.multiLifetimeMs / 1000} 秒。所有信标半径为 ${BEACON_RULES.radius}，各自提前 ${BEACON_RULES.previewMs / 1000} 秒预告落点。`,
+        `拾取时随机获得散弹、激光或地雷。每台坦克最多持有一份，持有期间无法拾取武器信标。在多人双投放模式中，每次拾取后还需等 ${BEACON_RULES.multiPickupCooldownMs / 1000} 秒。装填完成后的下一次开火消耗持有的武器。阵亡会失去未使用的武器，新一场也会清除持有和在场的武器。`,
+        `散弹（scatter）沿炮口朝向及左右各 ${scatter.spread} 弧度的方向发射三颗子弹，速度 ${p.shotSpeed} 单位/秒，各飞行最多 ${scatter.lifetimeMs} 毫秒，碰墙即消失。同一轮散弹对同一目标最多造成 1 点伤害。炮口被墙挡住时，仍会消耗散弹。`,
+        `激光（laser）锁定开始蓄力时的位置和朝向，蓄力 ${laser.warningMs} 毫秒后沿预警方向发射，射程 ${laser.range}。墙体会阻挡激光，激光对首辆命中的敌车造成 1 点伤害。坦克可在蓄力期间移动，阵亡会取消发射。`,
+        `地雷（mine）放在当前坦克脚下，${mine.armMs / 1000} 秒后武装，放置后最多存在 ${mine.lifetimeMs / 1000} 秒。每车同时可布置一枚，新地雷替换旧地雷。与地雷之间无遮挡的敌车进入 ${mine.triggerRadius} 单位内会触发爆炸。爆炸半径为 ${mine.blastRadius}，范围内未被墙遮挡的敌车各受 1 点伤害。`,
       ],
     },
     {
@@ -198,7 +214,7 @@ export function guide(maxTanks: number): GuideSection[] {
         `策略在 QuickJS 沙箱中运行，约每 ${DECISION_INTERVAL_MS} 毫秒被调用一次，仅为仍存活的坦克执行。源码上限 ${MAX_CODE_LENGTH.toLocaleString("zh-CN")} 个字符，内存预算 ${BOT_LIMITS.memoryBytes / 1048576} MiB，栈上限 ${BOT_LIMITS.stackBytes / 1024} KiB。常规单次决策预算约 ${BOT_LIMITS.decisionMs} 毫秒，加载预算约 ${BOT_LIMITS.loadMs} 毫秒，提交校验样例允许约 ${BOT_LIMITS.validationMs} 毫秒。`,
         `超时、抛错或返回无效动作时，该坦克会待机。一次决策批次耗时超过 ${MAX_DECISION_BATCH_MS} 毫秒时整批动作会被丢弃。只使用标准同步 JavaScript，不使用 import、异步函数、网络、文件、DOM、外部依赖或模型 API。`,
         "可以用少量局部变量记录前一帧来估算对手速度，但策略进程重启、重新加载算法或离场都可能丢失记忆。地图和敌人数组长度会变化，避免硬编码敌人数或地图尺寸。限制循环和搜索规模，空敌人或空炮弹数组也必须返回合法动作。",
-        "设计时先处理近距离来弹与墙角脱困，再挑选目标、判断射线遮挡、瞄准并开火。用 Math.atan2(Math.sin(delta), Math.cos(delta)) 归一化角差。只有路线安全时再争取信标。预测反弹时用当前墙体和炮弹方向，并留出碰撞半径。",
+        "优先躲避近距离来弹、敌方激光预警线和已武装的地雷，再找出安全射线并瞄准。用 Math.atan2(Math.sin(delta), Math.cos(delta)) 归一化角差。按 self.weapon 选择开火时机。抢信标时同时考虑路线安全、剩余寿命、拾取冷却和空闲武器槽。预测反弹时用当前墙体和炮弹方向，并留出碰撞半径。",
         `用位置范围判断是否停滞。连续约 ${ESCAPE_AFTER_MS / 1000} 秒只在 ${DUEL_MOVEMENT_RADIUS} 单位的小范围内往返时，挑一条通畅的侧向路线，保持同一目标点直到抵达或超时。观察到重生、赛场重排或地图更新时，清掉旧路径和位置缓存。`,
       ],
     },

@@ -19,19 +19,32 @@ export const PHYSICS = {
 export const MAP_THEMES = ["十字回廊", "双环折角", "错列矩阵", "四象堡垒"] as const;
 export const MAP_RULES = {
   initialWidth: 1080, initialHeight: 560, tanksPerStage: 5, growWidth: 192, growHeight: 96,
+  multiplayerExtraWidth: 120, multiplayerExtraHeight: 64,
   shrinkAfterRounds: 3, wallWarningMs: 3_000, wallShiftAtMs: [40_000, 80_000], wallThickness: 8, mainLaneWidth: 64,
 } as const;
 export const OVERTIME_START_MS = 100_000;
 export const SPARRING_BOT_ID = 0;
 export const SPARRING_BOT_NAME = "训练陪练 AI";
 export const SPARRING_BOT_COLOR = "#0d9488";
-export type BeaconKind = "shield" | "overdrive" | "ricochet";
-export const BEACON_KINDS: readonly BeaconKind[] = ["shield", "overdrive", "ricochet"];
+export const WEAPON_KINDS = ["scatter", "laser", "mine"] as const;
+export type WeaponKind = typeof WEAPON_KINDS[number];
+export const WEAPON_NAMES: Record<WeaponKind, string> = { scatter: "散弹", laser: "激光", mine: "地雷" };
+export const WEAPON_RULES = {
+  scatter: { spread: 0.16, lifetimeMs: 625 },
+  laser: { warningMs: 600, range: 520, traceMs: 250 },
+  mine: { armMs: 1_000, lifetimeMs: 10_000, triggerRadius: 42, blastRadius: 68, traceMs: 400 },
+} as const;
+export type BeaconKind = "weapon" | "shield" | "overdrive" | "ricochet";
 export const BEACON_RULES = {
   minEntrants: 2,
   spawnAtMs: [25_000, 55_000, 85_000, 102_000],
   previewMs: 3_000,
   lifetimeMs: 15_000,
+  multiMinEntrants: 6,
+  multiSpawnAtMs: [24_000, 52_000, 84_000, 102_000],
+  multiStaggerMs: 3_000,
+  multiLifetimeMs: 12_000,
+  multiPickupCooldownMs: 8_000,
   radius: 20,
   heal: 1,
   maxShieldHp: 3,
@@ -46,9 +59,35 @@ export const BEACON_RULES = {
 export const BOT_LIMITS = { memoryBytes: 2 * 1024 * 1024, stackBytes: 128 * 1024, loadMs: 45, decisionMs: 3, validationMs: 20 } as const;
 
 export interface Point { x: number; y: number }
-export interface Beacon extends Point { radius: number; kind?: BeaconKind; remainingMs?: number }
+export interface Beacon extends Point { radius: number; kind?: BeaconKind; remainingMs?: number; lifetimeMs?: number }
 export interface BeaconPreview extends Point { radius: number; kind: BeaconKind; remainingMs: number }
-export type BeaconBenefit = "heal" | "shield" | "overdrive" | "ricochet" | "reload";
+export type BeaconBenefit = "heal" | "shield" | "overdrive" | "ricochet" | "reload" | WeaponKind;
+export interface BeaconPickupEvent { id: number; benefit: BeaconBenefit; pickerId: number }
+interface BeaconObservations {
+  beaconPreview?: BeaconPreview;
+  beacons?: Beacon[];
+  beaconPreviews?: BeaconPreview[];
+}
+export interface LaserWarning extends Point {
+  id: number;
+  ownerId: number;
+  endX: number;
+  endY: number;
+  remainingMs: number;
+}
+export interface MineHazard extends Point {
+  id: number;
+  ownerId: number;
+  triggerRadius: number;
+  blastRadius: number;
+  armedInMs: number;
+  remainingMs: number;
+}
+export interface MineBlast extends Point { id: number; ownerId: number; radius: number; remainingMs: number }
+interface WeaponHazards {
+  laserWarnings?: LaserWarning[];
+  mines?: MineHazard[];
+}
 export interface Wall extends Point { width: number; height: number }
 export interface ArenaMap {
   width: number;
@@ -78,23 +117,28 @@ export function decodeDecision(decision: number): Action & { cooling: boolean } 
 }
 
 export interface BotTank extends Point { id: number; angle: number; hp: number; streak?: number }
-export interface BotSelf extends BotTank { reloadMs: number; overdriveMs?: number; ricochetMs?: number; shieldMs?: number }
-export interface BotShot extends Point { angle: number; ownerId: number; id: number; bouncesLeft: number }
-export interface BotWorld {
+export interface BotSelf extends BotTank {
+  reloadMs: number;
+  overdriveMs?: number;
+  ricochetMs?: number;
+  shieldMs?: number;
+  beaconPickupCooldownMs?: number;
+  weapon?: WeaponKind;
+}
+export interface BotShot extends Point { angle: number; ownerId: number; id: number; bouncesLeft: number; weapon?: "scatter" }
+export interface BotWorld extends BeaconObservations, WeaponHazards {
   map: ArenaMap;
   tanks: BotSelf[];
   shots: BotShot[];
   beacon: Beacon | null;
-  beaconPreview?: BeaconPreview;
   wallChange?: WallChangeNotice;
 }
-export interface BotState {
+export interface BotState extends BeaconObservations, WeaponHazards {
   self: BotSelf;
   enemies: BotTank[];
   bullets: BotShot[];
   map: ArenaMap;
   beacon: Beacon | null;
-  beaconPreview?: BeaconPreview;
   wallChange?: WallChangeNotice;
 }
 
@@ -199,8 +243,9 @@ export type KillEvent = [
   streak?: number,
   endedStreak?: number,
   bountyBonus?: number,
+  weapon?: WeaponKind,
 ];
-export interface ArenaFrame {
+export interface ArenaFrame extends BeaconObservations, WeaponHazards {
   type: "frame";
   round: number;
   elapsedMs: number;
@@ -211,9 +256,12 @@ export interface ArenaFrame {
   shotEvents?: ShotEvent[];
   kills?: KillEvent[];
   beacon?: Beacon;
-  beaconPreview?: BeaconPreview;
   beaconPickup?: BeaconBenefit;
   beaconPickerId?: number;
+  beaconPickups?: BeaconPickupEvent[];
+  weaponCarriers?: [id: number, weapon: WeaponKind][];
+  laserTraces?: LaserWarning[];
+  mineBlasts?: MineBlast[];
   repositionedAtMs?: number;
   wallChange?: WallChangeNotice;
 }

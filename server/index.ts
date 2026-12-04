@@ -36,11 +36,18 @@ for (const id of programs.keys()) arena.join(id);
 
 function cleanArenaSnapshot(): PersistedArena {
   const snap = arena.save();
-  if (!snap.tanks.some(t => t.id === SPARRING_BOT_ID) && !snap.shots.some(s => s.ownerId === SPARRING_BOT_ID)) return snap;
+  const fromSparringBot = (entity: { ownerId: number }) => entity.ownerId === SPARRING_BOT_ID;
+  if (!snap.tanks.some(t => t.id === SPARRING_BOT_ID) && !snap.shots.some(fromSparringBot)
+    && !snap.lasers?.some(fromSparringBot) && !snap.mines?.some(fromSparringBot)) return snap;
+  const shots = snap.shots.filter(shot => !fromSparringBot(shot));
+  const activeScatterGroups = new Set(shots.map(shot => shot.scatterId));
   return {
     ...snap,
     tanks: snap.tanks.filter(t => t.id !== SPARRING_BOT_ID),
-    shots: snap.shots.filter(s => s.ownerId !== SPARRING_BOT_ID),
+    shots,
+    lasers: snap.lasers?.filter(laser => !fromSparringBot(laser)),
+    mines: snap.mines?.filter(mine => !fromSparringBot(mine)),
+    scatterHits: snap.scatterHits?.filter(([id]) => activeScatterGroups.has(id)),
   };
 }
 

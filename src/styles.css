@@ -113,6 +113,9 @@
   --arena-overdrive: #d97706;
   --arena-ricochet: #7c3aed;
   --arena-shield: #0891b2;
+  --arena-weapon: #1d4ed8;
+  --arena-laser: #be185d;
+  --arena-mine: #b45309;
   --arena-hit: #dc2626;
   --arena-smoke: #64748b52;
   --arena-crown: #b45309;
@@ -197,6 +200,9 @@
   --arena-overdrive: #fbbf24;
   --arena-ricochet: #c084fc;
   --arena-shield: #22d3ee;
+  --arena-weapon: #93c5fd;
+  --arena-laser: #f9a8d4;
+  --arena-mine: #fbbf24;
   --arena-hit: #fb7185;
   --arena-smoke: #94a3b844;
   --arena-crown: #fcd34d;
@@ -768,6 +774,9 @@ canvas { position: absolute; inset: 0; display: block; inline-size: 100%; block-
 .buff-overdrive { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-line); }
 .buff-ricochet { background: var(--violet-soft); color: var(--violet); border: 1px solid var(--violet-line); }
 .buff-streak { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-line); }
+.buff-weapon { color: var(--weapon-color, var(--arena-weapon)); border: 1px solid currentColor; }
+.buff-weapon.buff-laser { --weapon-color: var(--arena-laser); }
+.buff-weapon.buff-mine { --weapon-color: var(--arena-mine); }
 
 .inspector-note { color: var(--muted); font-size: .76rem; line-height: 1.4; }
 .decision-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }

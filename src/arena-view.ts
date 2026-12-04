@@ -1,7 +1,9 @@
 import {
   BEACON_RULES, frameTime, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, SHOT_EVENT, SPARRING_BOT_COLOR, SPARRING_BOT_ID, SPARRING_BOT_NAME, unpackBuffTimers,
-  type ArenaFrame, type ArenaMap, type Beacon, type BeaconPreview, type Point, type Score, type TankFrame, type WallChangeNotice,
+  WEAPON_NAMES, WEAPON_RULES, type ArenaFrame, type ArenaMap, type Beacon, type BeaconPreview, type LaserWarning, type MineBlast, type MineHazard,
+  type Point, type Score, type TankFrame, type WallChangeNotice, type WeaponKind,
 } from "../shared/protocol.js";
+import { BeaconPickups } from "./beacon-pickups.js";
 import type { SoundEngine } from "./sound.js";
 
 function mix(a: number, b: number, t: number) { return a + (b - a) * t; }
@@ -55,6 +57,7 @@ interface ExplosionEffect { x: number; y: number; color: string; bornAt: number;
 interface TreadSegment { x1: number; y1: number; x2: number; y2: number; angle: number; bornAt: number }
 interface DamagePopup { x: number; y: number; text: string; color: string; bornAt: number }
 interface SmokePuff { x: number; y: number; vx: number; vy: number; radius: number; bornAt: number }
+interface MineRanges extends Point { paths: Map<number, Path2D> }
 
 function arenaColors(canvas: HTMLCanvasElement) {
   const style = getComputedStyle(canvas);
@@ -69,6 +72,9 @@ function arenaColors(canvas: HTMLCanvasElement) {
     overdrive: color("overdrive", "#d97706"),
     ricochet: color("ricochet", "#7c3aed"),
     shield: color("shield", "#0891b2"),
+    weapon: color("weapon", "#1d4ed8"),
+    laser: color("laser", "#be185d"),
+    mine: color("mine", "#b45309"),
     hit: color("hit", "#dc2626"),
     smoke: color("smoke", "#64748b55"),
     crown: color("crown", "#b45309"),
@@ -106,7 +112,7 @@ function armorPiece(
   if (outline) ctx.stroke();
 }
 
-function raycastSight(map: ArenaMap, x: number, y: number, ux: number, uy: number, limit: number, radius: number) {
+function raycastSight(map: ArenaMap, x: number, y: number, ux: number, uy: number, limit: number, radius: number, walls = map.walls) {
   let best = limit;
   let nx = 0;
   let ny = 0;
@@ -124,7 +130,7 @@ function raycastSight(map: ArenaMap, x: number, y: number, ux: number, uy: numbe
     const at = (map.height - radius - y) / uy;
     if (at >= 0 && at < best) { best = at; nx = 0; ny = -1; }
   }
-  for (const wall of map.walls) {
+  for (const wall of walls) {
     const l = wall.x - radius, r = wall.x + wall.width + radius;
     const t = wall.y - radius, b = wall.y + wall.height + radius;
     if (ux > 1e-6) {
@@ -147,6 +153,39 @@ function raycastSight(map: ArenaMap, x: number, y: number, ux: number, uy: numbe
     }
   }
   return { distance: Math.max(0, best), nx, ny };
+}
+
+const RANGE_ANGLES = Array.from({ length: 48 }, (_, index) => -Math.PI + index * Math.PI / 24);
+
+function mineRangePath(map: ArenaMap, x: number, y: number, radius: number) {
+  const visible = new Path2D();
+  const walls = map.walls.filter(wall => wall.x <= x + radius && wall.x + wall.width >= x - radius
+    && wall.y <= y + radius && wall.y + wall.height >= y - radius);
+  if (!walls.length && x - radius >= 0 && x + radius <= map.width && y - radius >= 0 && y + radius <= map.height) {
+    visible.arc(x, y, radius, 0, Math.PI * 2);
+    return visible;
+  }
+
+  const angles = [...RANGE_ANGLES];
+  for (const wall of walls) {
+    for (const cx of [wall.x, wall.x + wall.width]) {
+      for (const cy of [wall.y, wall.y + wall.height]) {
+        const angle = Math.atan2(cy - y, cx - x);
+        // Sample both sides of each corner so the contour stays tight to the wall.
+        angles.push(angle - 0.0001, angle + 0.0001);
+      }
+    }
+  }
+  angles.sort((a, b) => a - b);
+  for (const [index, angle] of angles.entries()) {
+    const ux = Math.cos(angle), uy = Math.sin(angle);
+    const { distance } = raycastSight(map, x, y, ux, uy, radius, 0, walls);
+    const px = x + ux * distance, py = y + uy * distance;
+    if (index === 0) visible.moveTo(px, py);
+    else visible.lineTo(px, py);
+  }
+  visible.closePath();
+  return visible;
 }
 
 const SPARK_DURATION_MS = 230;
@@ -187,11 +226,13 @@ export class ArenaView {
 
   private tankSnapshots: TankSnapshot[] = [];
   private shotHistory = new Map<number, PersistentShot>();
+  private readonly weaponCarriers = new Map<number, WeaponKind>();
+  private readonly mineRanges = new Map<number, MineRanges>();
 
   private terrainLayer?: HTMLCanvasElement;
   private terrainKey = "";
   private seenEvents = new Set<string>();
-  private seenPickups = new Set<string>();
+  private readonly beaconPickups = new BeaconPickups();
   private sparks: BounceSpark[] = [];
   private flashes: MuzzleFlash[] = [];
   private explosions: ExplosionEffect[] = [];
@@ -225,7 +266,7 @@ export class ArenaView {
     const prev = this.map;
     if (prev && (prev.width !== map.width || prev.height !== map.height
       || prev.layoutVersion !== map.layoutVersion || prev.theme !== map.theme)) {
-      this.resetMotion();
+      this.resetPlaybackTracking();
       this.treads.length = 0;
       this.lastSamplePos.clear();
       this.camReady = false;
@@ -233,7 +274,10 @@ export class ArenaView {
     const changed = !prev || prev.revision !== map.revision || prev.width !== map.width
       || prev.height !== map.height || prev.theme !== map.theme || prev.layoutVersion !== map.layoutVersion;
     this.map = map;
-    if (changed) this.terrainKey = "";
+    if (changed) {
+      this.terrainKey = "";
+      this.mineRanges.clear();
+    }
     if (changed || prev !== map) this.schedule();
   }
 
@@ -277,11 +321,17 @@ export class ArenaView {
   }
 
   resetMotion() {
+    this.resetPlaybackTracking();
+    this.beaconPickups.reset();
+    this.mineRanges.clear();
+    this.popups.length = 0;
+  }
+
+  private resetPlaybackTracking() {
     this.snapNextFrame = true;
     this.tankSnapshots.length = 0;
     this.shotHistory.clear();
     this.seenEvents.clear();
-    this.seenPickups.clear();
     this.lastPaintAt = 0;
   }
 
@@ -299,11 +349,16 @@ export class ArenaView {
       this.ingestShotHistory(previous, frame);
       this.ingestBattleEvents(previous, frame, now);
     } else {
-      this.resetMotion();
+      this.resetPlaybackTracking();
       this.seedShotsFromFrame(frame);
       this.renderTimeMs = curTime;
     }
 
+    this.ingestBeaconPickups(frame, now);
+    this.weaponCarriers.clear();
+    if (frame.weaponCarriers) {
+      for (const [id, weapon] of frame.weaponCarriers) this.weaponCarriers.set(id, weapon);
+    }
     this.snapNextFrame = false;
     this.tankSnapshots.push({
       time: curTime,
@@ -315,6 +370,31 @@ export class ArenaView {
     this.frameMapRevision = this.map?.revision;
     this.receivedAt = now;
     this.schedule();
+  }
+
+  private ingestBeaconPickups(frame: ArenaFrame, now: number) {
+    const pickups = this.beaconPickups.update(frame);
+    if (!pickups) return;
+    this.sound?.playBeacon();
+    if (this.reducedMotion.matches) return;
+
+    const { colors } = this;
+    const labels = {
+      heal: ["+1 装甲", colors.beacon],
+      shield: ["+护盾", colors.shield],
+      overdrive: ["超载", colors.overdrive],
+      ricochet: ["高能折射", colors.ricochet],
+      reload: ["装填就绪", colors.beacon],
+      scatter: [WEAPON_NAMES.scatter, colors.weapon],
+      laser: [WEAPON_NAMES.laser, colors.laser],
+      mine: [WEAPON_NAMES.mine, colors.mine],
+    };
+    for (const { benefit, pickerId } of pickups) {
+      const picker = frame.tanks.find(tank => tank[0] === pickerId);
+      if (!picker) continue;
+      const [text, color] = labels[benefit];
+      this.popups.push({ x: picker[1], y: picker[2] - 22, text, color, bornAt: now });
+    }
   }
 
   private seedShotsFromFrame(frame: ArenaFrame) {
@@ -422,25 +502,14 @@ export class ArenaView {
       }
     }
 
-    if (current.beaconPickup && current.beaconPickerId !== undefined) {
-      const pKey = `${current.round}:${current.beaconPickup}:${current.beaconPickerId}:${Math.floor(current.elapsedMs / 3500)}`;
-      if (!this.seenPickups.has(pKey)) {
-        this.seenPickups.add(pKey);
-        if (this.seenPickups.size > 60) this.seenPickups.clear();
-        this.sound?.playBeacon();
-        const picker = current.tanks.find(t => t[0] === current.beaconPickerId);
-        if (picker && !reduced) {
-          const popupMap: Record<NonNullable<ArenaFrame["beaconPickup"]>, [string, string]> = {
-            heal: ["+1 装甲", this.colors.beacon],
-            shield: ["+护盾", this.colors.shield],
-            overdrive: ["超载", this.colors.overdrive],
-            ricochet: ["高能折射", this.colors.ricochet],
-            reload: ["装填就绪", this.colors.beacon],
-          };
-          const [text, color] = popupMap[current.beaconPickup];
-          this.popups.push({ x: picker[1], y: picker[2] - 22, text, color, bornAt: now });
-        }
-      }
+    for (const laser of current.laserTraces ?? []) {
+      if (previous.laserTraces?.some(trace => trace.id === laser.id)) continue;
+      endImpacts.push({ x: laser.endX, y: laser.endY });
+      this.sound?.playFire();
+    }
+    for (const blast of current.mineBlasts ?? []) {
+      if (previous.mineBlasts?.some(event => event.id === blast.id)) continue;
+      this.sound?.playExplosion();
     }
 
     const oldMap = new Map(previous.tanks.map(t => [t[0], t]));
@@ -452,7 +521,8 @@ export class ArenaView {
         if (oldHp > 0 && hp < oldHp) {
           const wasShielded = oldHp > PHYSICS.hitPoints;
           const oldTimers = unpackBuffTimers(old[9]);
-          const nearImpact = endImpacts.some(pt => Math.hypot(pt.x - x, pt.y - y) <= 44);
+          const nearImpact = endImpacts.some(pt => Math.hypot(pt.x - x, pt.y - y) <= 44)
+            || current.mineBlasts?.some(blast => Math.hypot(blast.x - x, blast.y - y) <= blast.radius);
           const naturalShieldFade = wasShielded && hp === PHYSICS.hitPoints && oldTimers.shield <= 0.08 && !nearImpact;
           if (!naturalShieldFade) {
             if (hp > 0) {
@@ -874,11 +944,24 @@ export class ArenaView {
     if (warning) {
       this.drawWallWarning(warning, scale, Math.min(liveAdvance, warning.remainingMs));
     }
-    if (frame?.beaconPreview && sameRevision) {
-      this.drawBeaconPreview(frame.beaconPreview, scale, now, liveAdvance);
-    }
-    if (frame?.beacon && sameRevision) {
-      this.drawBeacon(frame.beacon, scale, now, liveAdvance);
+    let beaconActive = false;
+    let weaponActive = false;
+    if (frame && sameRevision) {
+      const { beacons, beacon, beaconPreviews, beaconPreview } = frame;
+      if (beaconPreviews) {
+        for (const preview of beaconPreviews) this.drawBeaconPreview(preview, scale, now, liveAdvance);
+      } else if (beaconPreview) {
+        this.drawBeaconPreview(beaconPreview, scale, now, liveAdvance);
+      }
+      if (beacons) {
+        for (const active of beacons) this.drawBeacon(active, scale, now, liveAdvance);
+      } else if (beacon) {
+        this.drawBeacon(beacon, scale, now, liveAdvance);
+      }
+      beaconActive = animateLive && Boolean((beacons?.length ?? beacon) || (beaconPreviews?.length ?? beaconPreview));
+      if (frame.laserWarnings || frame.laserTraces || frame.mines || frame.mineBlasts) {
+        weaponActive = this.drawWeapons(frame, map, scale, now, liveAdvance, animateLive);
+      }
     }
 
     if (this.inspectedId !== undefined) {
@@ -939,9 +1022,7 @@ export class ArenaView {
 
     const latestWorld = frame ? frameTime(frame) : 0;
     const catchingUp = !!frame?.running && this.playbackRate > 0 && this.renderTimeMs < latestWorld;
-    const beaconActive = !!(frame?.beacon || frame?.beaconPreview) && animateLive;
-
-    if (catchingUp || hasActiveShots || cameraMoving || activeEffects || activePopups || hasActiveTankAnim || beaconActive) {
+    if (catchingUp || hasActiveShots || cameraMoving || activeEffects || activePopups || hasActiveTankAnim || beaconActive || weaponActive) {
       this.schedule();
     }
   }
@@ -1134,8 +1215,121 @@ export class ArenaView {
     return true;
   }
 
+  private drawWeapons(frame: ArenaFrame, map: ArenaMap, scale: number, now: number, advance: number, animate: boolean) {
+    let active = false;
+    for (const mine of frame.mines ?? []) {
+      if (mine.remainingMs <= advance) continue;
+      this.drawMine(mine, map, scale, now, advance, animate);
+      active ||= mine.armedInMs > advance;
+    }
+    for (const blast of frame.mineBlasts ?? []) {
+      if (blast.remainingMs <= advance) continue;
+      this.drawMineBlast(blast, map, scale, advance);
+      active = true;
+    }
+    for (const warning of frame.laserWarnings ?? []) {
+      if (warning.remainingMs <= advance) continue;
+      this.drawLaser(warning, scale, advance, true);
+      active = true;
+    }
+    for (const trace of frame.laserTraces ?? []) {
+      if (trace.remainingMs <= advance) continue;
+      this.drawLaser(trace, scale, advance, false);
+      active = true;
+    }
+    return animate && active;
+  }
+
+  private drawLaser({ x, y, endX, endY, remainingMs }: LaserWarning, scale: number, advance: number, warning: boolean) {
+    const { ctx, colors } = this;
+    const time = warning ? WEAPON_RULES.laser.warningMs : WEAPON_RULES.laser.traceMs;
+    const left = clamp01((remainingMs - advance) / time);
+    ctx.save();
+    ctx.strokeStyle = colors.laser;
+    ctx.lineCap = "round";
+    ctx.globalAlpha = warning ? 0.95 - 0.32 * left : 0.26 + left * 0.68;
+    ctx.lineWidth = (warning ? 2 : 4) / scale;
+    if (warning) ctx.setLineDash([6 / scale, 4 / scale]);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+    if (warning) {
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(x, y, 5 / scale, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - left));
+    } else {
+      ctx.strokeStyle = "#fff5fb";
+      ctx.lineWidth = 1.4 / scale;
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private mineRange(map: ArenaMap, id: number, x: number, y: number, radius: number) {
+    let ranges = this.mineRanges.get(id);
+    if (!ranges || ranges.x !== x || ranges.y !== y) {
+      if (this.mineRanges.size >= 64) this.mineRanges.clear();
+      ranges = { x, y, paths: new Map() };
+      this.mineRanges.set(id, ranges);
+    }
+    let path = ranges.paths.get(radius);
+    if (!path) {
+      path = mineRangePath(map, x, y, radius);
+      ranges.paths.set(radius, path);
+    }
+    return path;
+  }
+
+  private drawMine({ id, x, y, triggerRadius, blastRadius, armedInMs }: MineHazard, map: ArenaMap, scale: number,
+    now: number, advance: number, animate: boolean) {
+    const { ctx, colors } = this;
+    const armed = armedInMs <= advance;
+    const pulse = !armed && animate ? 0.68 + 0.24 * Math.sin(now / 100) : 1;
+    const trigger = this.mineRange(map, id, x, y, triggerRadius);
+    const danger = this.mineRange(map, id, x, y, blastRadius);
+    ctx.save();
+    ctx.strokeStyle = colors.mine;
+    ctx.lineWidth = 1.15 / scale;
+    ctx.globalAlpha = armed ? 0.56 : 0.35 * pulse;
+    ctx.setLineDash([5 / scale, 4 / scale]);
+    ctx.stroke(danger);
+    ctx.setLineDash([]);
+    ctx.globalAlpha = armed ? 0.82 : 0.5 * pulse;
+    ctx.stroke(trigger);
+    ctx.globalAlpha = pulse;
+    ctx.lineWidth = 1.6 / scale;
+    const icon = 5 / scale;
+    ctx.beginPath();
+    ctx.moveTo(x, y - icon);
+    ctx.lineTo(x + icon, y);
+    ctx.lineTo(x, y + icon);
+    ctx.lineTo(x - icon, y);
+    ctx.closePath();
+    ctx.fillStyle = armed ? colors.mine : colors.paper;
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawMineBlast({ id, x, y, radius, remainingMs }: MineBlast, map: ArenaMap, scale: number, advance: number) {
+    const { ctx, colors } = this;
+    const left = clamp01((remainingMs - advance) / WEAPON_RULES.mine.traceMs);
+    const area = this.mineRange(map, id, x, y, radius);
+    ctx.save();
+    ctx.fillStyle = colors.mine;
+    ctx.globalAlpha = (left ** 2) * 0.34;
+    ctx.fill(area);
+    ctx.strokeStyle = colors.mine;
+    ctx.lineWidth = (1.4 + 1.4 * left) / scale;
+    ctx.globalAlpha = left * 0.92;
+    ctx.stroke(area);
+    ctx.restore();
+  }
+
   private beaconStyle(kind: Beacon["kind"] = "shield") {
     const { colors } = this;
+    if (kind === "weapon") return { color: colors.weapon, tag: "武器" };
     if (kind === "overdrive") return { color: colors.overdrive, tag: "超载" };
     if (kind === "ricochet") return { color: colors.ricochet, tag: "折射" };
     return { color: colors.beacon, tag: "护盾" };
@@ -1199,11 +1393,12 @@ export class ArenaView {
     ctx.restore();
   }
 
-  private drawBeacon({ x, y, radius, kind = "shield", remainingMs }: Beacon, scale: number, now: number, liveAdvance: number) {
+  private drawBeacon({ x, y, radius, kind = "shield", remainingMs, lifetimeMs = BEACON_RULES.lifetimeMs }: Beacon, scale: number,
+    now: number, liveAdvance: number) {
     const { ctx, colors } = this;
     const { color: beaconColor, tag } = this.beaconStyle(kind);
-    const leftMs = remainingMs !== undefined ? Math.max(0, remainingMs - liveAdvance) : BEACON_RULES.lifetimeMs;
-    const lifeRatio = clamp01(leftMs / BEACON_RULES.lifetimeMs);
+    const leftMs = remainingMs !== undefined ? Math.max(0, remainingMs - liveAdvance) : lifetimeMs;
+    const lifeRatio = clamp01(leftMs / lifetimeMs);
     const urgent = leftMs <= 3_000 && !this.reducedMotion.matches;
     const urgentPulse = urgent ? 0.55 + 0.45 * Math.abs(Math.sin(now / 95)) : 1;
     const motion = this.reducedMotion.matches ? 0 : (now % 1500) / 1500;
@@ -1275,6 +1470,11 @@ export class ArenaView {
       ctx.lineTo(x - icon * 0.05, y - icon * 0.1);
       ctx.closePath();
       ctx.fill();
+    } else if (kind === "weapon") {
+      ctx.rect(x - icon, y - icon * 0.72, icon * 2, icon * 1.44);
+      ctx.moveTo(x - icon, y - icon * 0.1);
+      ctx.lineTo(x + icon, y - icon * 0.1);
+      ctx.stroke();
     } else if (kind === "ricochet") {
       ctx.moveTo(x, y - icon);
       ctx.lineTo(x + icon, y);
@@ -1518,6 +1718,8 @@ export class ArenaView {
       const hitFlash = hitAge >= 0 && hitAge < HIT_FLASH_MS;
 
       this.drawArmor(angle, color, recoil, this.treadPhase.get(id) ?? 0, hitFlash);
+      const weapon = this.weaponCarriers.get(id);
+      if (weapon) this.drawWeaponBadge(weapon, scale);
 
       if (hitFlash && !this.reducedMotion.matches) {
         const t = hitAge / HIT_FLASH_MS;
@@ -1597,6 +1799,24 @@ export class ArenaView {
       priority,
       color,
     };
+  }
+
+  private drawWeaponBadge(weapon: WeaponKind, scale: number) {
+    const { ctx, colors } = this;
+    const color = weapon === "scatter" ? colors.weapon : colors[weapon];
+    const width = 26 / scale;
+    const height = 12 / scale;
+    const top = 13;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1 / scale;
+    armorPiece(ctx, -width / 2, top, width, height, 3 / scale, colors.paper, true);
+    ctx.fillStyle = color;
+    ctx.font = `750 ${9 / scale}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(WEAPON_NAMES[weapon], 0, top + height / 2);
+    ctx.restore();
   }
 
   private drawLabelsCollisionFree(labels: PendingLabel[], scale: number, map: ArenaMap) {

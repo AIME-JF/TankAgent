@@ -2,11 +2,13 @@ import "./styles.css";
 import {
   BEACON_RULES, BOT_LIMITS, decodeDecision, DEFAULT_MAX_TANKS, DUEL_STALEMATE_MS, ELO_RULES, frameTime, MAP_RULES, MAP_THEMES, MAX_CODE_LENGTH, MAX_TANK_NAME_LENGTH,
   MIN_ROUND_PARTICIPATION_MS, OBSERVER_INTERVAL_MS, OVERTIME_START_MS, PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS, SPARRING_BOT_ID, SPARRING_BOT_NAME,
-  type ArenaFrame, type ArenaMap, type AuthSession, type BotDiagnostics, type BotIssueKind, type EloScore, type RecentScore,
+  WEAPON_NAMES, WEAPON_RULES,
+  type ArenaFrame, type ArenaMap, type AuthSession, type BeaconBenefit, type BotDiagnostics, type BotIssueKind, type EloScore, type RecentScore,
   type Score, type ServerMessage, type SessionAccount, type StrategyComparison, type TankDetails,
 } from "../shared/protocol.js";
 import { installAdminPanel } from "./admin.js";
 import { ArenaView } from "./arena-view.js";
+import { BeaconPickups } from "./beacon-pickups.js";
 import { example, guide } from "./bot-guide.js";
 import { installCodeEditor, parseErrorLine } from "./code-editor.js";
 import { SoundEngine } from "./sound.js";
@@ -118,10 +120,18 @@ let currentStageMap: ArenaMap | undefined;
 const supportsAccentColor = typeof CSS !== "undefined" && CSS.supports("accent-color", "auto");
 
 // Live Battle Event Log state
-const seenKillIds = new Set<number>();
+const seenKills = new Set<string>();
+const liveBeaconPickups = new BeaconPickups();
+const beaconBenefitText: Record<BeaconBenefit, string> = {
+  heal: "恢复 1 点装甲",
+  shield: `${BEACON_RULES.shieldMs / 1000} 秒能量护盾`,
+  overdrive: "狂暴超载",
+  ricochet: "高能折射弹",
+  reload: "装填就绪",
+  ...WEAPON_NAMES,
+};
 let loggedRound = 0;
 let loggedOvertimeRound = 0;
-let loggedPickupKey = "";
 let loggedRepositionMs: number | undefined;
 
 const STRATEGY_REFRESH_MS = 5_000;
@@ -149,7 +159,11 @@ byId("rules-ranking-interval").textContent = String(RANKING_ROTATION_MS / 1000);
 byId("rules-recent-limit").textContent = String(RECENT_ROUND_LIMIT);
 byId("rules-elo-start").textContent = String(ELO_RULES.initialRating);
 const beaconTimes = BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、");
-byId("rules-beacon").textContent = `至少 ${BEACON_RULES.minEntrants} 台坦克在场时，第 ${beaconTimes} 秒轮换刷新三类战术信标（提前 ${BEACON_RULES.previewMs / 1000} 秒显示空投落点预告，刷新后存在 ${BEACON_RULES.lifetimeMs / 1000} 秒未拾取则自动消散）：「护盾整备」（回 1 血，满血赋予持续 ${BEACON_RULES.shieldMs / 1000} 秒的第 ${BEACON_RULES.maxShieldHp} 点能量护盾）、「狂暴超载」（${BEACON_RULES.overdriveMs / 1000} 秒双倍射速 + 22% 移速）、「高能折射」（${BEACON_RULES.ricochetMs / 1000} 秒高速弹 + 最多 ${BEACON_RULES.ricochetBounces} 次反弹）。`;
+const multiBeaconTimes = BEACON_RULES.multiSpawnAtMs.map(ms => ms / 1000).join("、");
+byId("rules-beacon").textContent = `按本轮开局或恢复运行时的参赛人数决定刷新方式。${BEACON_RULES.minEntrants} 到 ${BEACON_RULES.multiMinEntrants - 1} 台时，第 ${beaconTimes} 秒各刷新 1 枚信标，保留 ${BEACON_RULES.lifetimeMs / 1000} 秒。`
+  + `达到 ${BEACON_RULES.multiMinEntrants} 台时，第 ${multiBeaconTimes} 秒各开启一波。每波在地图两侧随机投放 2 枚信标，第 2 枚晚 ${BEACON_RULES.multiStaggerMs / 1000} 秒落地，各保留 ${BEACON_RULES.multiLifetimeMs / 1000} 秒。同一台坦克两次拾取至少间隔 ${BEACON_RULES.multiPickupCooldownMs / 1000} 秒。`
+  + `每枚信标提前 ${BEACON_RULES.previewMs / 1000} 秒预告落点，拾取时随机获得一种单次武器。装填就绪后，下次开火使用所持武器。`
+  + `散弹近距离发射 3 发，同一目标每轮齐射最多受 1 点伤害。激光固定在开火时的射线上，预警 ${WEAPON_RULES.laser.warningMs / 1000} 秒后对墙前首个敌方目标造成 1 点伤害。地雷 ${WEAPON_RULES.mine.armMs / 1000} 秒后武装，最多存在 ${WEAPON_RULES.mine.lifetimeMs / 1000} 秒，每台车最多布设 1 枚。墙体遮挡地雷触发与爆炸。`;
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
 
@@ -246,35 +260,29 @@ function ingestLiveFeedEvents(frame: ArenaFrame) {
     loggedOvertimeRound = frame.round;
     appendBattleEvent(frame.elapsedMs, "进入最后 20 秒决胜时刻 · 装填 +25%", "ev-bounce");
   }
-  if (frame.beaconPickup) {
-    const picker = frame.beaconPickerId !== undefined ? tankDisplayName(frame.beaconPickerId) : "战车";
-    const key = `${frame.round}:${frame.beaconPickup}:${frame.beaconPickerId ?? -1}:${Math.floor(frame.elapsedMs / 4000)}`;
-    if (loggedPickupKey !== key) {
-      loggedPickupKey = key;
-      const benefitText: Record<NonNullable<ArenaFrame["beaconPickup"]>, string> = {
-        heal: "恢复 1 点装甲",
-        shield: "12s 能量护盾",
-        overdrive: "狂暴超载",
-        ricochet: "高能折射弹",
-        reload: "装填就绪",
-      };
-      appendBattleEvent(frame.elapsedMs, `${picker} 夺取信标 · ${benefitText[frame.beaconPickup]}`, "ev-beacon");
+  const pickups = liveBeaconPickups.update(frame);
+  if (pickups) {
+    for (const { benefit, pickerId } of pickups) {
+      const picker = pickerId !== undefined ? tankDisplayName(pickerId) : "战车";
+      appendBattleEvent(frame.elapsedMs, `${picker} 夺取信标 · ${beaconBenefitText[benefit]}`, "ev-beacon");
     }
   }
   if (frame.repositionedAtMs !== undefined && loggedRepositionMs !== frame.repositionedAtMs) {
     loggedRepositionMs = frame.repositionedAtMs;
     appendBattleEvent(frame.elapsedMs, "僵局保护 · 双方重新布阵", "ev-terrain");
   }
-  if (seenKillIds.size > 300) seenKillIds.clear();
-  for (const [shotId, attacker, victim, bounced, streak = 0, endedStreak = 0, bounty = 0] of [...(frame.kills ?? [])].reverse()) {
-    if (seenKillIds.has(shotId)) continue;
-    seenKillIds.add(shotId);
+  if (seenKills.size > 300) seenKills.clear();
+  for (const [shotId, attacker, victim, bounced, streak = 0, endedStreak = 0, bounty = 0, weapon] of [...(frame.kills ?? [])].reverse()) {
+    const key = `${shotId}:${victim}`;
+    if (seenKills.has(key)) continue;
+    seenKills.add(key);
     const aName = tankDisplayName(attacker);
+    const weaponName = weapon ? WEAPON_NAMES[weapon] : "";
     if (attacker === victim) {
-      appendBattleEvent(frame.elapsedMs, `${aName} 反弹自毁`, "ev-terrain", shotId);
+      appendBattleEvent(frame.elapsedMs, `${aName} ${weaponName || "反弹"}自毁`, "ev-terrain", shotId);
     } else {
       const vName = tankDisplayName(victim);
-      const via = bounced ? "折射击毁" : "击毁";
+      const via = weaponName ? `${weaponName}击毁` : bounced ? "折射击毁" : "击毁";
       const extra = bounty > 0
         ? ` · 终结悬赏 +${bounty}`
         : streak >= 3 ? ` · ${streak} 连杀` : endedStreak >= 3 ? ` · 终结 ${endedStreak} 连杀` : "";
@@ -295,6 +303,8 @@ function paintDecision() {
     if (tank[4] > PHYSICS.hitPoints) chips.push(["护盾", "buff-chip buff-shield"]);
     if (flags & 1) chips.push(["超载", "buff-chip buff-overdrive"]);
     if (flags & 2) chips.push(["折射", "buff-chip buff-ricochet"]);
+    const weapon = latestFrame?.weaponCarriers?.find(([id]) => id === tank[0])?.[1];
+    if (weapon) chips.push([WEAPON_NAMES[weapon], `buff-chip buff-weapon buff-${weapon}`]);
     const streak = flags >> 2;
     if (streak >= 2) chips.push([`${streak}连杀`, "buff-chip buff-streak"]);
     for (const [label, cls] of chips) {
@@ -802,7 +812,8 @@ function connect() {
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const stream = new WebSocket(url);
   stream.onopen = () => {
-    view.resetMotion();
+    liveBeaconPickups.reset();
+    if (stageMode === "live") view.resetMotion();
     connection("在线", true);
     void checkCurrentSession();
   };
@@ -820,7 +831,8 @@ function connect() {
       latestMapTheme = undefined;
       resizeNotice = undefined;
       loggedRound = 0;
-      seenKillIds.clear();
+      seenKills.clear();
+      liveBeaconPickups.reset();
       replayBuffer.length = 0;
       killMoments.clear();
       eventLog.replaceChildren();
