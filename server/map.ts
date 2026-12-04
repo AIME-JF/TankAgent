@@ -359,6 +359,15 @@ export interface Contact {
   normals: Point[];
 }
 
+export function redirect(vector: Point, normals: Point[], factor: number) {
+  for (const normal of normals) {
+    const toward = vector.x * normal.x + vector.y * normal.y;
+    if (toward >= 0) continue;
+    vector.x -= factor * toward * normal.x;
+    vector.y -= factor * toward * normal.y;
+  }
+}
+
 export function circleContact(start: Point, delta: Point, center: Point, radius: number, hitOnTouch = false) {
   const x = start.x - center.x;
   const y = start.y - center.y;

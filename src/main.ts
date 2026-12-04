@@ -160,10 +160,12 @@ byId("rules-recent-limit").textContent = String(RECENT_ROUND_LIMIT);
 byId("rules-elo-start").textContent = String(ELO_RULES.initialRating);
 const beaconTimes = BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、");
 const multiBeaconTimes = BEACON_RULES.multiSpawnAtMs.map(ms => ms / 1000).join("、");
-byId("rules-beacon").textContent = `按本轮开局或恢复运行时的参赛人数决定刷新方式。${BEACON_RULES.minEntrants} 到 ${BEACON_RULES.multiMinEntrants - 1} 台时，第 ${beaconTimes} 秒各刷新 1 枚信标，保留 ${BEACON_RULES.lifetimeMs / 1000} 秒。`
-  + `达到 ${BEACON_RULES.multiMinEntrants} 台时，第 ${multiBeaconTimes} 秒各开启一波。每波在地图两侧随机投放 2 枚信标，第 2 枚晚 ${BEACON_RULES.multiStaggerMs / 1000} 秒落地，各保留 ${BEACON_RULES.multiLifetimeMs / 1000} 秒。同一台坦克两次拾取至少间隔 ${BEACON_RULES.multiPickupCooldownMs / 1000} 秒。`
-  + `每枚信标提前 ${BEACON_RULES.previewMs / 1000} 秒预告落点，拾取时随机获得一种单次武器。装填就绪后，下次开火使用所持武器。`
-  + `散弹近距离发射 3 发，同一目标每轮齐射最多受 1 点伤害。激光固定在开火时的射线上，预警 ${WEAPON_RULES.laser.warningMs / 1000} 秒后对墙前首个敌方目标造成 1 点伤害。地雷 ${WEAPON_RULES.mine.armMs / 1000} 秒后武装，最多存在 ${WEAPON_RULES.mine.lifetimeMs / 1000} 秒，每台车最多布设 1 枚。墙体遮挡地雷触发与爆炸。`;
+byId("rules-beacon").textContent = `按本轮开局或恢复运行时的参赛人数决定刷新方式。${BEACON_RULES.minEntrants} 到 ${BEACON_RULES.multiMinEntrants - 1} 台时，第 ${beaconTimes} 秒各刷新 1 枚信标，武器和增益交替投放，每枚保留 ${BEACON_RULES.lifetimeMs / 1000} 秒。`
+  + `达到 ${BEACON_RULES.multiMinEntrants} 台时，第 ${multiBeaconTimes} 秒各开启一波。每波在地图左右两侧各投放 1 枚，分别是武器和随机增益，后落地的一枚晚 ${BEACON_RULES.multiStaggerMs / 1000} 秒。每枚保留 ${BEACON_RULES.multiLifetimeMs / 1000} 秒，两类信标共用每台坦克的 ${BEACON_RULES.multiPickupCooldownMs / 1000} 秒拾取冷却。`
+  + `每枚信标提前 ${BEACON_RULES.previewMs / 1000} 秒预告落点。拾取武器信标会随机装配一种武器，开火时优先使用，耗尽后恢复普通炮弹。增益信标随机提供护盾整备、狂暴超载或高能折射。`
+  + `散弹可用 ${WEAPON_RULES.scatter.ammo} 次，每次发射 3 颗近距弹丸，各最多反弹 ${WEAPON_RULES.scatter.maxBounces} 次，每轮齐射对同一目标最多造成 1 点伤害。`
+  + `激光可用 ${WEAPON_RULES.laser.ammo} 次，按开火时的方向预警 ${WEAPON_RULES.laser.warningMs / 1000} 秒后发射，最多反弹 ${WEAPON_RULES.laser.maxBounces} 次，对射线上的首个敌方目标造成 1 点伤害。`
+  + `地雷可用 ${WEAPON_RULES.mine.ammo} 次，布设后 ${WEAPON_RULES.mine.armMs / 1000} 秒武装，最多存在 ${WEAPON_RULES.mine.lifetimeMs / 1000} 秒，每台车在场上最多同时有 1 枚。墙体遮挡地雷触发与爆炸。`;
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
 
@@ -277,12 +279,12 @@ function ingestLiveFeedEvents(frame: ArenaFrame) {
     if (seenKills.has(key)) continue;
     seenKills.add(key);
     const aName = tankDisplayName(attacker);
-    const weaponName = weapon ? WEAPON_NAMES[weapon] : "";
+    const weaponMethod = weapon ? `${WEAPON_NAMES[weapon]}${bounced ? "反弹" : ""}` : "";
     if (attacker === victim) {
-      appendBattleEvent(frame.elapsedMs, `${aName} ${weaponName || "反弹"}自毁`, "ev-terrain", shotId);
+      appendBattleEvent(frame.elapsedMs, `${aName} ${weaponMethod || "反弹"}自毁`, "ev-terrain", shotId);
     } else {
       const vName = tankDisplayName(victim);
-      const via = weaponName ? `${weaponName}击毁` : bounced ? "折射击毁" : "击毁";
+      const via = weaponMethod ? `${weaponMethod}击毁` : bounced ? "折射击毁" : "击毁";
       const extra = bounty > 0
         ? ` · 终结悬赏 +${bounty}`
         : streak >= 3 ? ` · ${streak} 连杀` : endedStreak >= 3 ? ` · 终结 ${endedStreak} 连杀` : "";
@@ -303,8 +305,11 @@ function paintDecision() {
     if (tank[4] > PHYSICS.hitPoints) chips.push(["护盾", "buff-chip buff-shield"]);
     if (flags & 1) chips.push(["超载", "buff-chip buff-overdrive"]);
     if (flags & 2) chips.push(["折射", "buff-chip buff-ricochet"]);
-    const weapon = latestFrame?.weaponCarriers?.find(([id]) => id === tank[0])?.[1];
-    if (weapon) chips.push([WEAPON_NAMES[weapon], `buff-chip buff-weapon buff-${weapon}`]);
+    const carrier = latestFrame?.weaponCarriers?.find(([id]) => id === tank[0]);
+    if (carrier) {
+      const [, weapon, ammo] = carrier;
+      chips.push([`${WEAPON_NAMES[weapon]} ×${ammo ?? 1}`, `buff-chip buff-weapon buff-${weapon}`]);
+    }
     const streak = flags >> 2;
     if (streak >= 2) chips.push([`${streak}连杀`, "buff-chip buff-streak"]);
     for (const [label, cls] of chips) {

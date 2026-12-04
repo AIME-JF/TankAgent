@@ -30,18 +30,19 @@ export const WEAPON_KINDS = ["scatter", "laser", "mine"] as const;
 export type WeaponKind = typeof WEAPON_KINDS[number];
 export const WEAPON_NAMES: Record<WeaponKind, string> = { scatter: "散弹", laser: "激光", mine: "地雷" };
 export const WEAPON_RULES = {
-  scatter: { spread: 0.16, lifetimeMs: 625 },
-  laser: { warningMs: 600, range: 520, traceMs: 250 },
-  mine: { armMs: 1_000, lifetimeMs: 10_000, triggerRadius: 42, blastRadius: 68, traceMs: 400 },
+  scatter: { spread: 0.16, lifetimeMs: 625, ammo: 3, maxBounces: 1 },
+  laser: { warningMs: 600, range: 520, traceMs: 250, ammo: 1, maxBounces: 1 },
+  mine: { armMs: 1_000, lifetimeMs: 10_000, triggerRadius: 42, blastRadius: 68, traceMs: 400, ammo: 3 },
 } as const;
-export type BeaconKind = "weapon" | "shield" | "overdrive" | "ricochet";
+export const BOOST_BEACON_KINDS = ["shield", "overdrive", "ricochet"] as const;
+export type BeaconKind = "weapon" | typeof BOOST_BEACON_KINDS[number];
 export const BEACON_RULES = {
   minEntrants: 2,
   spawnAtMs: [25_000, 55_000, 85_000, 102_000],
   previewMs: 3_000,
   lifetimeMs: 15_000,
   multiMinEntrants: 6,
-  multiSpawnAtMs: [24_000, 52_000, 84_000, 102_000],
+  multiSpawnAtMs: [20_000, 42_000, 63_000, 84_000, 103_000],
   multiStaggerMs: 3_000,
   multiLifetimeMs: 12_000,
   multiPickupCooldownMs: 8_000,
@@ -74,6 +75,7 @@ export interface LaserWarning extends Point {
   endX: number;
   endY: number;
   remainingMs: number;
+  path?: Point[];
 }
 export interface MineHazard extends Point {
   id: number;
@@ -124,6 +126,7 @@ export interface BotSelf extends BotTank {
   shieldMs?: number;
   beaconPickupCooldownMs?: number;
   weapon?: WeaponKind;
+  weaponAmmo?: number;
 }
 export interface BotShot extends Point { angle: number; ownerId: number; id: number; bouncesLeft: number; weapon?: "scatter" }
 export interface BotWorld extends BeaconObservations, WeaponHazards {
@@ -259,7 +262,7 @@ export interface ArenaFrame extends BeaconObservations, WeaponHazards {
   beaconPickup?: BeaconBenefit;
   beaconPickerId?: number;
   beaconPickups?: BeaconPickupEvent[];
-  weaponCarriers?: [id: number, weapon: WeaponKind][];
+  weaponCarriers?: [id: number, weapon: WeaponKind, ammo?: number][];
   laserTraces?: LaserWarning[];
   mineBlasts?: MineBlast[];
   repositionedAtMs?: number;

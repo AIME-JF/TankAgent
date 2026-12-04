@@ -177,7 +177,8 @@ process.on("message", (raw: BotRequest) => {
       response.readings = [];
       const { beacons, beaconPreviews, laserWarnings, mines } = raw.world;
       const visibleTanks = raw.world.tanks.map(
-        ({ reloadMs: _r, overdriveMs: _o, ricochetMs: _ri, shieldMs: _s, beaconPickupCooldownMs: _b, weapon: _w, ...tank }) => tank,
+        ({ reloadMs: _r, overdriveMs: _o, ricochetMs: _ri, shieldMs: _s, beaconPickupCooldownMs: _b,
+          weapon: _w, weaponAmmo: _ammo, ...tank }) => tank,
       );
       for (const { id, code } of raw.programs) {
         const self = raw.world.tanks.find(tank => tank.id === id);
