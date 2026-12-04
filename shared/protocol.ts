@@ -31,7 +31,7 @@ export type WeaponKind = typeof WEAPON_KINDS[number];
 export const WEAPON_NAMES: Record<WeaponKind, string> = { scatter: "散弹", laser: "激光", mine: "地雷" };
 export const WEAPON_RULES = {
   scatter: { spread: 0.16, lifetimeMs: 625, ammo: 3, maxBounces: 1 },
-  laser: { warningMs: 600, range: 520, traceMs: 250, ammo: 1, maxBounces: 1 },
+  laser: { warningMs: 600, range: 1_040, traceMs: 250, ammo: 1, maxBounces: 1 },
   mine: { armMs: 1_000, lifetimeMs: 10_000, triggerRadius: 42, blastRadius: 68, traceMs: 400, ammo: 3 },
 } as const;
 export const BOOST_BEACON_KINDS = ["shield", "overdrive", "ricochet"] as const;

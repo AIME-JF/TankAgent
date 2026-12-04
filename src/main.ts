@@ -164,8 +164,8 @@ byId("rules-beacon").textContent = `按本轮开局或恢复运行时的参赛�
   + `达到 ${BEACON_RULES.multiMinEntrants} 台时，第 ${multiBeaconTimes} 秒各开启一波。每波在地图左右两侧各投放 1 枚，分别是武器和随机增益，后落地的一枚晚 ${BEACON_RULES.multiStaggerMs / 1000} 秒。每枚保留 ${BEACON_RULES.multiLifetimeMs / 1000} 秒，两类信标共用每台坦克的 ${BEACON_RULES.multiPickupCooldownMs / 1000} 秒拾取冷却。`
   + `每枚信标提前 ${BEACON_RULES.previewMs / 1000} 秒预告落点。拾取武器信标会随机装配一种武器，开火时优先使用，耗尽后恢复普通炮弹。增益信标随机提供护盾整备、狂暴超载或高能折射。`
   + `散弹可用 ${WEAPON_RULES.scatter.ammo} 次，每次发射 3 颗近距弹丸，各最多反弹 ${WEAPON_RULES.scatter.maxBounces} 次，每轮齐射对同一目标最多造成 1 点伤害。`
-  + `激光可用 ${WEAPON_RULES.laser.ammo} 次，按开火时的方向预警 ${WEAPON_RULES.laser.warningMs / 1000} 秒后发射，最多反弹 ${WEAPON_RULES.laser.maxBounces} 次，对射线上的首个敌方目标造成 1 点伤害。`
-  + `地雷可用 ${WEAPON_RULES.mine.ammo} 次，布设后 ${WEAPON_RULES.mine.armMs / 1000} 秒武装，最多存在 ${WEAPON_RULES.mine.lifetimeMs / 1000} 秒，每台车在场上最多同时有 1 枚。墙体遮挡地雷触发与爆炸。`;
+  + `激光可用 ${WEAPON_RULES.laser.ammo} 次，按开火时的方向预警 ${WEAPON_RULES.laser.warningMs / 1000} 秒后发射，直射与反弹合计最多 ${WEAPON_RULES.laser.range} 单位，最多反弹 ${WEAPON_RULES.laser.maxBounces} 次，对射线上的首个敌方目标造成 1 点伤害。`
+  + `地雷可用 ${WEAPON_RULES.mine.ammo} 次，布设后 ${WEAPON_RULES.mine.armMs / 1000} 秒武装，最多存在 ${WEAPON_RULES.mine.lifetimeMs / 1000} 秒，每台车同时最多保留 1 枚，新雷会替换旧雷。墙体遮挡地雷触发与爆炸。`;
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : "操作失败，请重试。"; }
 
