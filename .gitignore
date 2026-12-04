@@ -2,3 +2,5 @@ node_modules/
 dist/
 data/
 .env
+apex-omega.readable.js
+apex-strategy.js

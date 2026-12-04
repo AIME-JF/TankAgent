@@ -3,7 +3,7 @@ export const MIN_ROUND_PARTICIPATION_MS = 60_000;
 export const RECENT_ROUND_LIMIT = 10;
 export const ELO_RULES = { initialRating: 1200, minimumRating: 800, k: 24, scale: 400, deathPenaltyPercent: 35 } as const;
 export const RESPAWN_MS = 3_000;
-export const OBSERVER_INTERVAL_MS = 200;
+export const OBSERVER_INTERVAL_MS = 100;
 export const MAX_CODE_LENGTH = 24_000;
 export const MAX_TANK_NAME_LENGTH = 24;
 export const DECISION_INTERVAL_MS = 100;
@@ -16,18 +16,49 @@ export const PHYSICS = {
   shotSpeed: 340, shotRadius: 3, muzzleOffset: 19, reloadMs: 550,
   spawnReloadMs: 250, shotAgeMs: 2_200, shotBounces: 2,
 } as const;
+export const MAP_THEMES = ["十字回廊", "双环折角", "错列矩阵", "四象堡垒"] as const;
 export const MAP_RULES = {
   initialWidth: 1080, initialHeight: 560, tanksPerStage: 5, growWidth: 192, growHeight: 96,
-  shrinkAfterRounds: 3, wallWarningMs: 3_000, wallThickness: 8, mainLaneWidth: 64,
+  shrinkAfterRounds: 3, wallWarningMs: 3_000, wallShiftAtMs: [40_000, 80_000], wallThickness: 8, mainLaneWidth: 64,
 } as const;
-export const BEACON_RULES = { minEntrants: 3, spawnAtMs: [35_000, 75_000], radius: 20, heal: 1 } as const;
+export const OVERTIME_START_MS = 100_000;
+export const SPARRING_BOT_ID = 0;
+export const SPARRING_BOT_NAME = "训练陪练 AI";
+export const SPARRING_BOT_COLOR = "#0d9488";
+export type BeaconKind = "shield" | "overdrive" | "ricochet";
+export const BEACON_KINDS: readonly BeaconKind[] = ["shield", "overdrive", "ricochet"];
+export const BEACON_RULES = {
+  minEntrants: 2,
+  spawnAtMs: [25_000, 55_000, 85_000, 102_000],
+  previewMs: 3_000,
+  lifetimeMs: 15_000,
+  radius: 20,
+  heal: 1,
+  maxShieldHp: 3,
+  shieldMs: 12_000,
+  overdriveMs: 6_500,
+  ricochetMs: 8_000,
+  ricochetBounces: 4,
+  ricochetSpeed: 435,
+  bountyStreak: 3,
+  bountyBonusKills: 1,
+} as const;
 export const BOT_LIMITS = { memoryBytes: 2 * 1024 * 1024, stackBytes: 128 * 1024, loadMs: 45, decisionMs: 3, validationMs: 20 } as const;
 
 export interface Point { x: number; y: number }
-export interface Beacon extends Point { radius: number }
-export type BeaconBenefit = "heal" | "reload";
+export interface Beacon extends Point { radius: number; kind?: BeaconKind; remainingMs?: number }
+export interface BeaconPreview extends Point { radius: number; kind: BeaconKind; remainingMs: number }
+export type BeaconBenefit = "heal" | "shield" | "overdrive" | "ricochet" | "reload";
 export interface Wall extends Point { width: number; height: number }
-export interface ArenaMap { width: number; height: number; stage: number; revision: number; walls: Wall[]; layoutVersion?: number }
+export interface ArenaMap {
+  width: number;
+  height: number;
+  stage: number;
+  revision: number;
+  walls: Wall[];
+  theme?: number;
+  layoutVersion?: number;
+}
 export interface WallChangeNotice { remove: Wall; add: Wall; remainingMs: number }
 
 export type Direction = -1 | 0 | 1;
@@ -46,16 +77,24 @@ export function decodeDecision(decision: number): Action & { cooling: boolean } 
     fire: action % 2 === 1, cooling: decision >= ACTION_COUNT };
 }
 
-export interface BotTank extends Point { id: number; angle: number; hp: number }
-export interface BotSelf extends BotTank { reloadMs: number }
+export interface BotTank extends Point { id: number; angle: number; hp: number; streak?: number }
+export interface BotSelf extends BotTank { reloadMs: number; overdriveMs?: number; ricochetMs?: number; shieldMs?: number }
 export interface BotShot extends Point { angle: number; ownerId: number; id: number; bouncesLeft: number }
-export interface BotWorld { map: ArenaMap; tanks: BotSelf[]; shots: BotShot[]; beacon: Beacon | null; wallChange?: WallChangeNotice }
+export interface BotWorld {
+  map: ArenaMap;
+  tanks: BotSelf[];
+  shots: BotShot[];
+  beacon: Beacon | null;
+  beaconPreview?: BeaconPreview;
+  wallChange?: WallChangeNotice;
+}
 export interface BotState {
   self: BotSelf;
   enemies: BotTank[];
   bullets: BotShot[];
   map: ArenaMap;
   beacon: Beacon | null;
+  beaconPreview?: BeaconPreview;
   wallChange?: WallChangeNotice;
 }
 
@@ -77,7 +116,14 @@ export interface TankProfile {
 }
 export interface TankDetails { tank: TankProfile | null; score: Score | null }
 export type BotIssueKind = "timeout" | "exception" | "invalid-action" | "load-error";
-export interface BotIssue { kind: BotIssueKind; message?: string }
+export interface BotIssue { kind: BotIssueKind; message?: string; line?: number }
+export interface BotCombatStats {
+  shotsFired: number;
+  shotsHit: number;
+  kills: number;
+  bounceKills: number;
+  beacons: number;
+}
 export interface BotDiagnostics {
   version: number;
   sampleCount: number;
@@ -85,6 +131,7 @@ export interface BotDiagnostics {
   maxMs: number;
   roundTimeouts: number;
   lastIssue: BotIssue | null;
+  combat?: BotCombatStats;
 }
 export interface AdminPlayer extends SessionAccount {
   login: "feishu" | "password" | "linked";
@@ -113,12 +160,46 @@ export interface EloScore extends ScoreIdentity {
   rating: number;
 }
 
-export type TankFrame = [id: number, x: number, y: number, angle: number, hp: number, respawnMs: number, decision?: number];
-export type ShotFrame = [id: number, x: number, y: number, ownerId: number];
+export function packBuffTimers(overdriveMs = 0, ricochetMs = 0, shieldMs = 0) {
+  const o = overdriveMs > 0 ? Math.max(1, Math.min(255, Math.round((overdriveMs / BEACON_RULES.overdriveMs) * 255))) : 0;
+  const r = ricochetMs > 0 ? Math.max(1, Math.min(255, Math.round((ricochetMs / BEACON_RULES.ricochetMs) * 255))) : 0;
+  const s = shieldMs > 0 ? Math.max(1, Math.min(255, Math.round((shieldMs / BEACON_RULES.shieldMs) * 255))) : 0;
+  return o | (r << 8) | (s << 16);
+}
+
+export function unpackBuffTimers(packed = 0) {
+  return {
+    overdrive: (packed & 0xff) / 255,
+    ricochet: ((packed >> 8) & 0xff) / 255,
+    shield: ((packed >> 16) & 0xff) / 255,
+  };
+}
+
+export type TankFrame = [
+  id: number,
+  x: number,
+  y: number,
+  angle: number,
+  hp: number,
+  respawnMs: number,
+  decision?: number,
+  reloadMs?: number,
+  statusFlags?: number,
+  buffTimers?: number,
+];
+export type ShotFrame = [id: number, x: number, y: number, ownerId: number, powered?: number];
 export const SHOT_EVENT = { launch: 0, bounce: 1, end: 2 } as const;
 export type ShotEventKind = typeof SHOT_EVENT[keyof typeof SHOT_EVENT];
 export type ShotEvent = [id: number, timeMs: number, x: number, y: number, kind: ShotEventKind, ownerId: number];
-export type KillEvent = [shotId: number, attackerId: number, victimId: number, viaBounce: boolean];
+export type KillEvent = [
+  shotId: number,
+  attackerId: number,
+  victimId: number,
+  viaBounce: boolean,
+  streak?: number,
+  endedStreak?: number,
+  bountyBonus?: number,
+];
 export interface ArenaFrame {
   type: "frame";
   round: number;
@@ -130,7 +211,9 @@ export interface ArenaFrame {
   shotEvents?: ShotEvent[];
   kills?: KillEvent[];
   beacon?: Beacon;
+  beaconPreview?: BeaconPreview;
   beaconPickup?: BeaconBenefit;
+  beaconPickerId?: number;
   repositionedAtMs?: number;
   wallChange?: WallChangeNotice;
 }

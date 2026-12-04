@@ -1,5 +1,5 @@
 import {
-  BEACON_RULES, BOT_LIMITS, DECISION_INTERVAL_MS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, ELO_RULES, MAP_RULES, MAX_CODE_LENGTH,
+  BEACON_RULES, BOT_LIMITS, DECISION_INTERVAL_MS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, ELO_RULES, MAP_RULES, MAP_THEMES, MAX_CODE_LENGTH,
   MAX_DECISION_BATCH_MS, MIN_ROUND_PARTICIPATION_MS, PHYSICS, RECENT_ROUND_LIMIT, RESPAWN_MS, ROUND_MS,
 } from "../shared/protocol.js";
 
@@ -153,29 +153,29 @@ export function guide(maxTanks: number): GuideSection[] {
       lines: [
         `无需登录即可观战。登录后每人可提交一台坦克，当前赛场上限为 ${maxTanks} 台。坦克由策略控制，关闭网页或退出登录后仍会参赛。主动退场会保留算法与战绩，重新提交可入场。`,
         `每场累计 ${ROUND_MS / 1000} 秒有效对战时间。至少两台已入场坦克时推进计时，复活中的坦克也算在场。少于两台时暂停，人数恢复后续计。下一场编号递增，血量、复活倒计时和装填状态延续。`,
-        `坦克初始有 ${p.hitPoints} 点生命，每次中弹扣 1 点，击毁后 ${RESPAWN_MS / 1000} 秒复活并回满血。复活计时在比赛暂停时也会继续。重生点会尽量远离其他活坦克和弹道，初始朝向地图中心。`,
+        `坦克初始有 ${p.hitPoints} 点生命，每次中弹扣 1 点，击毁后 ${RESPAWN_MS / 1000} 秒复活并回满血。复活计时在比赛暂停时也会继续。重生点会优先避开敌方直射视线、炮口瞄准锥与飞行弹道，倾向贴近掩体掩护并朝向通畅方向。`,
         `双车对战时，赛场用连续 ${DUEL_STALEMATE_MS / 1000} 秒的轨迹判断僵局。如果双方都困在小范围，或一台几乎不动、另一台在附近反复绕行，赛场会重排位置并清空在途炮弹。持续接近、受伤或在无遮挡的情况下有炮弹擦近对手会延后重排。血量与计时保留，重排不计击杀。`,
       ],
     },
     {
       title: "计分与策略版本",
       lines: [
-        `最后一发击毁其他坦克的炮弹为发射者记 1 次击杀。反弹自毁只计阵亡。单场累计在场满 ${MIN_ROUND_PARTICIPATION_MS / 1000} 秒的已结算对局才算有效，计时暂停期间不累计在场时间。`,
+        `最后一发击毁其他坦克的炮弹为发射者记 1 次击杀；连续击毁 ${BEACON_RULES.bountyStreak} 台以上触发悬赏标识，终结悬赏目标额外奖励 +${BEACON_RULES.bountyBonusKills} 次击杀。反弹自毁只计阵亡。单人在线时系统会自动生成不计入榜单的训练陪练 AI，第 2 名真人入场时自动撤出。单场累计在场满 ${MIN_ROUND_PARTICIPATION_MS / 1000} 秒的已结算对局才算有效，计时暂停期间不累计在场时间。`,
         "累计榜记录历场和本场击杀。短场击杀仍计入总击杀，场均只使用有效场次及这些场次的击杀。",
         `近期榜统计每人最近 ${RECENT_ROUND_LIMIT} 场有完整记录的有效对局。K/D = 总击杀 ÷ max(1, 总阵亡)。单场归一占比 = 你的击杀 ÷ 全体有效参赛者击杀 × 有效参赛人数，100% 为均分基准。至少两名有效参赛者且合计有击杀时才计算单场占比，再对可计算的场次等权平均。`,
         `Elo 为独立试运行榜，初始 ${ELO_RULES.initialRating} 分，下限 ${ELO_RULES.minimumRating} 分。在完整记录的场次中，至少要有一次双方都满足参赛门槛的击杀才结算。净战绩 = 达标坦克间的击杀 − ${ELO_RULES.deathPenaltyPercent / 100} × 阵亡，阵亡包含被达标坦克击毁和反弹自毁。单独自毁无法触发结算。`,
-        `Elo 根据当场净战绩两两比较，胜、平、负的实际得分分别为 1、0.5、0，期望分使用 ${ELO_RULES.scale} 分尺度。每名对手贡献 (${ELO_RULES.k} ÷ 对手数) × (实际得分 − 期望分)。删场后按剩余场次顺序重算，重置赛局时回到初始分。`,
+        `Elo 根据当场净战绩两两比较：净战绩相同时实际得分为 0.5，否则按平滑分差公式 1 ÷ (1 + exp(−净战绩差 ÷ 1.1)) 计算实际得分，期望分使用 ${ELO_RULES.scale} 分尺度。每名对手贡献 (${ELO_RULES.k} ÷ 对手数) × (实际得分 − 期望分)。删场后按剩余场次顺序重算，重置赛局时回到初始分。`,
         "策略版本按实际运行时间和归属于该版本的击杀比较，显示每 2 分钟击杀。历史策略可载入编辑器，保存与当前不同的源码会作为新版本上场，旧版本数据继续归在旧版本。",
       ],
     },
     {
       title: "状态与动作",
       lines: [
-        "state = { self, enemies, bullets, map, beacon, wallChange? }。self 为 { id, x, y, angle, hp, reloadMs }，reloadMs 是剩余装填毫秒数，0 表示可以尝试开火。enemies 可能为空，每个对手仍为 { id, x, y, angle, hp }。",
+        "state = { self, enemies, bullets, map, beacon, beaconPreview?, wallChange? }。self 为 { id, x, y, angle, hp, reloadMs, streak?, overdriveMs?, ricochetMs?, shieldMs? }，reloadMs 是剩余装填毫秒数，0 表示可以尝试开火。enemies 可能为空，每个对手为 { id, x, y, angle, hp, streak? }。",
         "bullets 包含所有在飞行的炮弹，包括自己的炮弹。每颗为 { x, y, angle, ownerId, id, bouncesLeft }，id 在该炮弹的整个飞行过程中保持不变，ownerId 是发射者的坦克 ID。angle 是当前速度方向，反弹后会更新。bouncesLeft 是剩余可反弹次数，0 表示下次触墙时炮弹消失。字段扩展保留了旧策略所用的所有字段。",
-        "map 为 { width, height, stage, revision, walls }。stage 是地图档位，revision 是当前地形版本。墙体为 { x, y, width, height } 的轴对齐矩形，x、y 是左上角。世界原点位于地图左上角，x 向右、y 向下。角度使用弧度，0 朝右，π/2 朝下，正角度顺时针。",
+        "map 为 { width, height, stage, revision, walls, theme? }。stage 是地图档位，theme 是地图主题编号，revision 是当前地形版本。墙体为 { x, y, width, height } 的轴对齐矩形，x、y 是左上角。世界原点位于地图左上角，x 向右、y 向下。角度使用弧度，0 朝右，π/2 朝下，正角度顺时针。",
         "换墙预告期间，wallChange 为 { remove, add, remainingMs }。remove 和 add 是将撤下、将出现的墙位，remainingMs 是预告剩余的有效对战毫秒数。实际碰撞使用 map.walls。",
-        "beacon 为 { x, y, radius } 或 null。存在时可以用当前地图规划绕墙路线；距离信标中心不超过坦克半径加信标半径的存活坦克可拾取。同一步中有多个坦克触及时，离中心最近的优先。",
+        "beacon 为 { x, y, radius, kind?, remainingMs? } 或 null，kind 取 'shield'（护盾整备）、'overdrive'（狂暴超载）或 'ricochet'（高能折射），remainingMs 是信标消散前的剩余毫秒数；刷新前 3 秒会提供 beaconPreview = { x, y, radius, kind, remainingMs } 预告落点。距离信标中心不超过坦克半径加信标半径的存活坦克可拾取；同一步多个坦克触及时，离中心最近的优先。",
         "比赛计时、排行榜、私有诊断和历史策略仅供页面查看，state 只提供上述战场数据。策略可以依据当前状态做决策。",
         "始终返回 { move, turn, fire }。move 只取 -1（后退）、0（停）、1（前进）；turn 只取 -1（逆时针转）、0（不转）、1（顺时针转）；fire 必须是布尔值。可以在同一动作中移动、转向和请求开火。",
       ],
@@ -186,10 +186,10 @@ export function guide(maxTanks: number): GuideSection[] {
         `服务器每 ${p.stepMs} 毫秒推进物理，按转向、移动、尝试开火的顺序执行。坦克半径 ${p.tankRadius}，前进和后退速度均为 ${p.moveSpeed} 坐标单位/秒，转速 ${p.turnSpeed} 弧度/秒。车身与炮口共用一个方向。坦克沿完整方向移到接触点，再用该步剩余的位移沿接触面滑动，不能穿过墙、边界或其他坦克。`,
         `通常装填需要 ${p.reloadMs} 毫秒，出生后首炮冷却 ${p.spawnReloadMs} 毫秒，满血时拾取信标可立即清空冷却。持续返回 fire: true 会在冷却完成后尝试开火。炮弹从车体中心沿朝向偏移 ${p.muzzleOffset} 个单位生成；炮口被阻挡时也会消耗本次冷却。`,
         `炮弹速度 ${p.shotSpeed} 单位/秒、半径 ${p.shotRadius}，寿命约 ${p.shotAgeMs / 1000} 秒。碰墙或边界最多反弹 ${p.shotBounces} 次，下一次碰撞时消失。撞竖面反转 x 方向，撞横面反转 y 方向，擦到墙角按接触法线反射。炮弹命中首个触及的坦克后消失；自己的炮弹至少反弹一次后也能打中自己。`,
-        `初始地图 ${m.initialWidth} × ${m.initialHeight}，墙体厚 ${m.wallThickness} 单位。T 形、折线和凹形掩体之间保留中央通路和外围绕行路线，主通道净宽至少 ${m.mainLaneWidth} 单位。每 ${m.tanksPerStage} 台为一档，每档尺寸差 ${m.growWidth} × ${m.growHeight}。`,
-        `开局最多调整一档。结算时在场人数超过当前档容量，下一场扩一档；连续 ${m.shrinkAfterRounds} 个完整场次的最高在场人数都能容纳在下一小档时，下一场缩一档。场内任何时候超过下一小档容量，就从后续完整场次重新累计。地图改变时，只移动与新墙或新边界冲突的坦克，安全位置上的炮弹会继续飞行。`,
-        `同档内只允许一面短墙在预设掩体位置之间换位。每轮结束前 ${m.wallWarningMs / 1000} 秒尝试预告，新一轮开场时检测坦克、炮弹和地图连通性，安全才会生效。根据 revision 检测实际地形更新，丢弃旧路径和墙体缓存。`,
-        `随机信标是试验玩法。至少 ${BEACON_RULES.minEntrants} 台坦克参赛时，每场第 ${BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、")} 秒尝试在全图随机刷新一枚半径 ${BEACON_RULES.radius} 的信标。刷新点会避开墙体、地图边缘和存活坦克。用 state.beacon 的实际坐标规划路线。已有信标时跳过刷新。拾取后消失，受伤坦克恢复 ${BEACON_RULES.heal} 点血，满血坦克的装填时间清零。场次结束或人数低于门槛时收回未拾取的信标。拾取没有额外积分。`,
+        `初始地图 ${m.initialWidth} × ${m.initialHeight}，墙体厚 ${m.wallThickness} 单位。${MAP_THEMES.length} 套中心点对称主题地图（${MAP_THEMES.join("、")}）按场次轮换，随档位向全图四周均衡扩展掩体，外围绕行路线与掩体间主通道净宽至少 ${m.mainLaneWidth} 单位。每 ${m.tanksPerStage} 台为一档，每档尺寸差 ${m.growWidth} × ${m.growHeight}。`,
+        `结算或首场开局在场人数超过当前档容量时，直接扩至匹配人数的档位；连续 ${m.shrinkAfterRounds} 个完整场次的最高在场人数都能容纳在下一小档时，下一场缩一档。场内任何时候超过下一小档容量，就从后续完整场次重新累计。地图切换或换墙时，重叠坦克优先沿最短安全方向平滑推离，安全位置上的炮弹继续飞行。`,
+        `每场第 ${m.wallShiftAtMs.map(ms => ms / 1000).join("、")} 秒触发动态掩体换位，提前 ${m.wallWarningMs / 1000} 秒通过 wallChange 预告旧墙与新墙位置并准时生效。根据 revision 检测实际地形更新，丢弃旧路径和墙体缓存。`,
+        `战术信标与决胜时刻：至少 ${BEACON_RULES.minEntrants} 台坦克参赛时，每场第 ${BEACON_RULES.spawnAtMs.map(ms => ms / 1000).join("、")} 秒刷新半径 ${BEACON_RULES.radius} 的战术信标（提前 ${BEACON_RULES.previewMs / 1000} 秒通过 beaconPreview 预告落点，刷新后持续 ${BEACON_RULES.lifetimeMs / 1000} 秒未拾取则消散；双车局优先等距中场刷新）。护盾整备（shield）受伤回 1 血、满血赋予持续 ${BEACON_RULES.shieldMs / 1000} 秒的第 ${BEACON_RULES.maxShieldHp} 点能量护盾并清冷却；狂暴超载（overdrive）清冷却并在 ${BEACON_RULES.overdriveMs / 1000} 秒内射速翻倍、移速提升 22%；高能折射（ricochet）清冷却并在 ${BEACON_RULES.ricochetMs / 1000} 秒内弹速提至 ${BEACON_RULES.ricochetSpeed}、反弹上限增至 ${BEACON_RULES.ricochetBounces} 次。每场最后 20 秒进入决胜时刻，全场装填提速 25%。`,
       ],
     },
     {

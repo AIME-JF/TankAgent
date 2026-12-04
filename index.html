@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="用 JavaScript 策略控制坦克，在同一张迷宫地图上实时观战和对战。" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="用 JavaScript 策略控制坦克，在对称动态战术蓝图上实时观战与编程对战。" />
     <meta name="theme-color" content="#fdfdfe" />
     <script src="/tankagent-theme.js"></script>
     <link rel="icon" type="image/svg+xml" href="/tankagent-icon.svg" sizes="32x32" />
@@ -13,157 +14,253 @@
   <body>
     <header class="site-bar">
       <div class="shell site-inner">
-        <a class="brand" href="/" aria-label="TankAgent 首页"><img src="/tankagent-navbar-lockup.svg" alt="TankAgent" width="164" height="32" /></a>
-        <div class="match" aria-label="比赛进度">
-          <div class="match-label"><span id="round">第 1 场</span><span id="match-state">等待入场</span></div>
-          <div class="match-time">
-            <div class="clock"><span id="clock">00:00</span><span class="clock-total">/ 02:00</span></div>
-            <progress id="progress" value="0" max="120000" aria-label="本场有效对战时间"></progress>
-          </div>
+        <div class="brand-cluster">
+          <a class="brand" href="/" aria-label="TankAgent 首页"><img src="/tankagent-navbar-lockup.svg" alt="TankAgent" width="144" height="29" /></a>
         </div>
+
+        <div class="match" id="match-pod" aria-label="比赛进度">
+          <div class="match-top">
+            <span id="round" class="match-round">第 1 场</span>
+            <span id="match-state" class="match-state">等待入场</span>
+            <div class="clock"><span id="clock">00:00</span><span class="clock-total">/ 02:00</span></div>
+          </div>
+          <progress id="progress" value="0" max="120000" aria-label="本场有效对战时间"></progress>
+        </div>
+
         <div class="top-actions">
           <span id="connection" class="connection" role="status">连接中</span>
+          <button id="rules-button" class="button button-small button-ghost" type="button" aria-haspopup="dialog">规则</button>
+          <button id="sound-toggle" class="button button-small icon-start sound-toggle" type="button" role="switch" aria-label="战场音效" aria-checked="false">音效</button>
           <button id="theme-toggle" class="button button-small theme-toggle" type="button" role="switch" aria-label="深色主题" aria-checked="false" hidden><span class="theme-track" aria-hidden="true"></span>深色</button>
-          <button id="account-button" class="button button-small" type="button">登录 / 注册</button>
-          <button id="logout" class="button button-small" type="button" hidden>退出登录</button>
+          <button id="admin-button" class="button button-small" type="button" hidden>管理</button>
+          <button id="account-button" class="button button-small" type="button">登录</button>
+          <button id="logout" class="button button-small" type="button" hidden>退出</button>
         </div>
       </div>
     </header>
 
     <main class="shell workspace">
-      <div class="arena-layout">
-        <section class="panel board" id="board" aria-labelledby="board-title">
-          <div class="panel-header board-header">
-            <div class="panel-title"><h1 id="board-title">实时战场</h1><span id="map-version" class="map-version">地图 01</span></div>
-            <div class="board-actions"><span id="tank-count">0 辆在场</span><button id="fullscreen" class="button button-small board-fullscreen" type="button">全屏</button></div>
-          </div>
-          <div class="canvas-zone">
-            <canvas id="arena" aria-label="俯视迷宫中的坦克，点击坦克可查看决策"></canvas>
-            <ol id="kill-feed" class="kill-feed" aria-label="最近击杀" hidden></ol>
-          </div>
-          <div class="board-foot">
-            <span class="board-mode">自由混战</span>
-            <span id="empty" class="board-waiting">两辆坦克在场后开始计时</span>
-            <span id="duel-notice" class="board-waiting" role="status" hidden></span>
-            <span id="terrain-notice" class="board-waiting" role="status" hidden></span>
-            <span id="beacon-notice" class="board-waiting beacon-notice" role="status" hidden></span>
-            <div class="board-rules"><span id="board-respawn"></span><span id="board-bounces"></span><button id="rules-button" class="button button-small" type="button" aria-haspopup="dialog">玩法说明</button></div>
-          </div>
-        </section>
+      <div class="arena-layout" id="arena-layout">
+        <div class="main-stage">
+          <section class="panel board" id="board" aria-labelledby="board-title">
+            <div class="panel-header board-header">
+              <div class="panel-title">
+                <h1 id="board-title">十字回廊</h1>
+                <span id="arena-meta" class="stat-pill">0 辆在场</span>
+              </div>
+              <div class="board-actions">
+                <button id="follow-cam" class="button button-small icon-start" type="button" aria-pressed="false" title="平滑推近并跟拍选中战车或交战焦点">追踪</button>
+                <button id="fullscreen" class="button button-small icon-start board-fullscreen" type="button">全屏</button>
+              </div>
+            </div>
 
-        <aside class="panel scores" id="scoreboard" aria-labelledby="score-title">
-          <div class="panel-header">
-            <h2 id="score-title">战绩榜</h2>
-            <div class="score-switch" role="group" aria-label="榜单视图">
-              <button id="lifetime-ranking" class="button button-small" type="button" aria-pressed="true">累计榜</button>
-              <button id="recent-ranking" class="button button-small" type="button" aria-pressed="false">近期榜</button>
-              <button id="elo-ranking" class="button button-small" type="button" aria-pressed="false">Elo</button>
+            <div class="canvas-zone">
+              <canvas id="arena" aria-label="俯视战术蓝图中的坦克，点击坦克可查看瞄准线与决策"></canvas>
+              <div class="arena-hud" aria-live="polite">
+                <span id="stage-notice" class="hud-pill" role="status" hidden></span>
+              </div>
+              <div id="empty" class="arena-empty-card" hidden>两辆坦克在场后开始计时</div>
+
+              <div id="replay-bar" class="stage-bar replay-bar" role="region" aria-label="击杀回放控制栏" hidden>
+                <span class="stage-badge badge-replay icon-start">回放</span>
+                <button type="button" id="replay-play" class="button button-small button-xs">暂停</button>
+                <button type="button" id="replay-speed" class="button button-small button-xs" aria-pressed="true">0.5x</button>
+                <input type="range" id="replay-scrub" min="0" max="100" value="0" aria-label="击杀回放时间轴" />
+                <span id="replay-time" class="stage-meta">0.0s</span>
+                <button type="button" id="replay-exit" class="button button-small button-xs button-primary">返回直播</button>
+              </div>
             </div>
-          </div>
-          <div class="score-scroll">
-            <table class="score-table">
-              <thead>
-                <tr id="lifetime-columns"><th scope="col">玩家</th><th scope="col">总击杀</th><th scope="col">本场</th><th scope="col">场次</th><th scope="col">场均</th></tr>
-                <tr id="recent-columns" hidden><th scope="col">玩家</th><th scope="col">K/D</th><th scope="col">归一占比</th><th scope="col">样本</th></tr>
-                <tr id="elo-columns" hidden><th scope="col">玩家</th><th scope="col">Elo</th><th scope="col">计分场</th><th scope="col">状态</th></tr>
-              </thead>
-              <tbody id="ranking"><tr><td colspan="5" class="no-scores">还没有参赛坦克</td></tr></tbody>
-            </table>
-          </div>
-          <div class="score-foot">
-            <span id="score-foot">场均按已结算的参赛场次计算</span>
-            <button id="ranking-rotation" class="button button-small score-rotation" type="button">暂停轮换</button>
-          </div>
-          <section class="tank-inspector" aria-labelledby="tank-inspector-title">
-            <div class="inspector-head">
-              <h2 id="tank-inspector-title">坦克决策</h2>
-              <button type="button" id="inspect-own" class="button button-small" hidden>看我的坦克</button>
-            </div>
-            <p id="inspected-name" class="inspected-name" hidden></p>
-            <p id="decision-status" class="inspector-note">点地图上的坦克或战绩榜里的玩家查看。</p>
-            <dl id="decision-actions" class="decision-actions" hidden>
-              <div><dt>移动</dt><dd id="decision-move"></dd></div>
-              <div><dt>转向</dt><dd id="decision-turn"></dd></div>
-              <div><dt>开火</dt><dd id="decision-fire"></dd></div>
-            </dl>
-            <div id="strategy-comparison" class="strategy-comparison" hidden>
-              <h3>策略表现</h3>
-              <table class="strategy-table" aria-label="当前和上一版策略表现" id="strategy-table" hidden>
-                <thead><tr><th scope="col">版本</th><th scope="col">击杀</th><th scope="col">实战</th><th scope="col">每 2 分钟击杀</th></tr></thead>
-                <tbody id="strategy-rows"></tbody>
-              </table>
-              <p id="strategy-stats-note" class="inspector-note"></p>
+
+            <div class="board-foot" id="board-foot" hidden>
+              <p class="page-status" id="notice" role="status"></p>
             </div>
           </section>
-        </aside>
 
-        <dialog id="editor" class="editor" aria-labelledby="editor-title">
-          <div class="dialog-head"><h2 id="editor-title">坦克算法</h2><button id="editor-close" class="button button-small" data-close="editor" type="button">关闭</button></div>
-          <form id="editor-form" class="editor-form">
-            <div class="tank-settings">
-              <label for="tank-name">坦克名 <small>选填</small><input id="tank-name" placeholder="例如 猎隼" /></label>
-              <label for="tank-label">战场标签<select id="tank-label">
-                <option value="full">用户名（坦克名）</option>
-                <option value="username">仅用户名</option>
-                <option value="hidden">隐藏标签</option>
-              </select></label>
+          <div class="deck-switch" id="deck-switch" role="group" aria-label="移动端战术面板切换">
+            <button type="button" data-deck="personal" aria-pressed="true">我的战车</button>
+            <button type="button" data-deck="inspector" aria-pressed="false">战车遥测</button>
+            <button type="button" data-deck="feed" aria-pressed="false">实时战况</button>
+          </div>
+
+          <div class="command-deck" id="command-deck" data-mobile-deck="personal">
+            <section class="panel deck-card feed-card" aria-labelledby="feed-title">
+              <div class="deck-head">
+                <h2 id="feed-title">实时战况</h2>
+              </div>
+              <ol id="event-log" class="event-log" aria-label="本场实时战况记录">
+                <li class="event-empty">等待赛场事件…</li>
+              </ol>
+            </section>
+
+            <section class="panel deck-card tank-inspector" aria-labelledby="tank-inspector-title">
+              <div class="deck-head">
+                <div class="inspector-title-group">
+                  <h2 id="tank-inspector-title">战车遥测</h2>
+                  <span id="inspect-mode-tag" class="deck-tag">自动</span>
+                </div>
+                <button type="button" id="inspect-own" class="button button-small button-xs" hidden>看我的车</button>
+              </div>
+              <div class="inspected-header-row">
+                <p id="inspected-name" class="inspected-name" hidden></p>
+                <span id="inspected-buffs" class="inspected-buffs" hidden></span>
+              </div>
+              <p id="decision-status" class="inspector-note">点击坦克或榜单选手查看决策与瞄准线。</p>
+              <dl id="decision-actions" class="decision-actions" hidden>
+                <div id="tile-move"><dt>驱动</dt><dd id="decision-move"></dd></div>
+                <div id="tile-turn"><dt>转向</dt><dd id="decision-turn"></dd></div>
+                <div id="tile-fire"><dt>武器</dt><dd id="decision-fire"></dd></div>
+              </dl>
+              <div id="strategy-comparison" class="strategy-comparison" hidden>
+                <table class="strategy-table" aria-label="当前和上一版策略表现" id="strategy-table" hidden>
+                  <thead><tr><th scope="col">策略版本</th><th scope="col">击杀</th><th scope="col">实战</th><th scope="col">每2分击杀</th></tr></thead>
+                  <tbody id="strategy-rows"></tbody>
+                </table>
+                <p id="strategy-stats-note" class="inspector-note"></p>
+              </div>
+            </section>
+
+            <section class="panel deck-card personal" aria-labelledby="personal-title">
+              <div class="deck-head">
+                <h2 id="personal-title">我的战车</h2>
+                <span id="personal-badge" class="deck-tag">未登录</span>
+              </div>
+              <p id="personal-description" class="personal-desc">提交 JS 策略后全天候自动参战。</p>
+              <dl id="personal-stats" class="personal-stats" hidden>
+                <div><dt>总击杀</dt><dd id="my-kills">0</dd></div>
+                <div><dt>有效场次</dt><dd id="my-rounds">0</dd></div>
+                <div><dt>场均击杀</dt><dd id="my-average">—</dd></div>
+              </dl>
+              <div id="personal-diagnostics" class="diagnostics compact-diagnostics" aria-label="我的策略运行诊断" hidden>
+                <p id="personal-diagnostics-summary"></p>
+                <p id="personal-combat-summary" class="combat-summary" hidden></p>
+                <p id="personal-diagnostics-issue" class="diagnostic-issue" hidden></p>
+              </div>
+              <button id="join" class="button button-primary personal-cta" type="button" aria-controls="editor">创建坦克</button>
+            </section>
+          </div>
+        </div>
+
+        <div class="side-dock">
+          <aside class="panel scores" id="scoreboard" aria-labelledby="score-title">
+            <div class="panel-header">
+              <h2 id="score-title">排行榜</h2>
+              <div class="score-switch" role="group" aria-label="榜单视图">
+                <button id="lifetime-ranking" class="button button-small" type="button" aria-pressed="true">累计</button>
+                <button id="recent-ranking" class="button button-small" type="button" aria-pressed="false">近期</button>
+                <button id="elo-ranking" class="button button-small" type="button" aria-pressed="false">Elo</button>
+              </div>
             </div>
-            <details id="bot-help">
-              <summary>玩法规则、算法接口与 AI 提示词</summary>
-              <div class="guide-actions"><button id="copy-guide" class="button button-small" type="button">复制完整提示词</button><span id="guide-status" role="status"></span></div>
-              <div id="guide-content"></div>
-            </details>
-            <div class="editor-label"><label for="code">decide(state)</label><span id="code-count" class="code-count"></span><button id="fill-example" class="button button-small" type="button">填入示例</button></div>
-            <textarea id="code" name="code" spellcheck="false" autocapitalize="off" rows="13" required aria-describedby="editor-shortcuts"></textarea>
-            <p id="editor-shortcuts" class="editor-shortcuts">Tab 缩进 · Shift+Tab 取消缩进 · Esc 移出编辑区 · Ctrl/⌘+S 保存</p>
-            <div id="editor-diagnostics" class="diagnostics" aria-label="我的策略运行诊断" hidden><p id="editor-diagnostics-summary"></p><p id="editor-diagnostics-issue" class="diagnostic-issue" hidden></p></div>
-            <div id="strategy-history" class="strategy-history" hidden>
-              <label for="strategy-version">历史策略</label>
-              <select id="strategy-version" disabled><option value="">暂无可恢复版本</option></select>
-              <button id="load-strategy-version" class="button button-small" type="button" disabled>载入旧版</button>
+
+            <div class="score-scroll">
+              <table class="score-table">
+                <thead>
+                  <tr id="lifetime-columns"><th scope="col">选手</th><th scope="col">总击杀</th><th scope="col">本场</th><th scope="col">场次</th><th scope="col">场均</th></tr>
+                  <tr id="recent-columns" hidden><th scope="col">选手</th><th scope="col">K/D</th><th scope="col">归一占比</th><th scope="col">样本</th></tr>
+                  <tr id="elo-columns" hidden><th scope="col">选手</th><th scope="col">Elo</th><th scope="col">计分场</th><th scope="col">状态</th></tr>
+                </thead>
+                <tbody id="ranking"><tr><td colspan="5" class="no-scores">还没有参赛坦克</td></tr></tbody>
+              </table>
             </div>
-            <p class="form-error" id="editor-error" role="alert" hidden></p>
-            <p id="editor-status" class="editor-status" role="status" hidden></p>
-            <div class="editor-actions"><button id="withdraw" class="button" type="button" hidden>让坦克退场</button><button id="save-code" class="button button-primary" type="submit">提交算法并入场</button></div>
-          </form>
-        </dialog>
+
+            <div class="score-foot">
+              <span id="score-foot">场均按已结算的参赛场次计算</span>
+              <button id="ranking-rotation" class="button button-small score-rotation" type="button">暂停轮换</button>
+            </div>
+          </aside>
+
+          <dialog id="editor" class="panel editor" aria-labelledby="editor-title">
+            <div class="dialog-head editor-head">
+              <h2 id="editor-title">战车工坊</h2>
+              <div class="editor-head-actions">
+                <button id="editor-wide" class="button button-small" type="button" aria-pressed="false">宽屏</button>
+                <button id="editor-close" class="button button-small" data-close="editor" type="button">关闭</button>
+              </div>
+            </div>
+
+            <form id="editor-form" class="editor-form">
+              <div class="tank-settings">
+                <label for="tank-name">战车代号 <small>选填</small><input id="tank-name" placeholder="例如 猎隼" /></label>
+                <label for="tank-label">战场标签<select id="tank-label">
+                  <option value="full">用户名（坦克名）</option>
+                  <option value="username">仅用户名</option>
+                  <option value="hidden">隐藏标签</option>
+                </select></label>
+              </div>
+
+              <details id="bot-help" class="bot-help">
+                <summary>玩法规则、算法接口与 AI 提示词</summary>
+                <div class="guide-actions"><button id="copy-guide" class="button button-small" type="button">复制完整提示词</button><span id="guide-status" role="status"></span></div>
+                <div id="guide-content"></div>
+              </details>
+
+              <div class="code-stage">
+                <div class="editor-label">
+                  <label for="code">decide(state)</label>
+                  <span id="code-count" class="code-count"></span>
+                  <button id="fill-example" class="button button-small" type="button">填入示例</button>
+                </div>
+                <div class="code-viewport">
+                  <div id="code-gutter" class="code-gutter" aria-hidden="true"></div>
+                  <div class="code-canvas">
+                    <pre id="code-highlight" class="code-highlight" aria-hidden="true"></pre>
+                    <textarea id="code" name="code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" rows="16" required aria-describedby="editor-shortcuts"></textarea>
+                  </div>
+                </div>
+                <p id="editor-shortcuts" class="editor-shortcuts">点击行号或报错跳转 · Ctrl/⌘+S 保存上场</p>
+              </div>
+
+              <div id="editor-diagnostics" class="diagnostics telemetry-card" aria-label="我的策略运行诊断" hidden>
+                <div class="telemetry-meter-row">
+                  <span id="editor-diagnostics-summary"></span>
+                </div>
+                <div class="telemetry-track" aria-hidden="true"><div id="diag-meter-fill" class="telemetry-fill"></div></div>
+                <p id="editor-combat-summary" class="combat-summary" hidden></p>
+                <button type="button" id="editor-diagnostics-issue" class="diagnostic-issue diagnostic-jump" hidden></button>
+              </div>
+
+              <div id="strategy-history" class="strategy-history" hidden>
+                <label for="strategy-version">历史版本</label>
+                <select id="strategy-version" disabled><option value="">暂无可恢复版本</option></select>
+                <button id="load-strategy-version" class="button button-small" type="button" disabled>载入旧版</button>
+              </div>
+
+              <button type="button" class="form-error error-jump" id="editor-error" role="alert" hidden></button>
+              <p id="editor-status" class="editor-status" role="status" hidden></p>
+
+              <div class="editor-actions">
+                <button id="withdraw" class="button" type="button" hidden>退场</button>
+                <button id="save-code" class="button button-primary" type="submit">提交并入场</button>
+              </div>
+            </form>
+          </dialog>
+        </div>
       </div>
-
-      <section class="panel personal" aria-labelledby="personal-title">
-        <div class="personal-about"><span class="personal-icon"><img src="/tankagent-icon.svg" alt="" width="32" height="32" /></span><div>
-          <h2 id="personal-title">我的坦克</h2><p id="personal-description">提交 JavaScript 策略，离线后也能继续参赛。</p>
-          <div id="personal-diagnostics" class="diagnostics" aria-label="我的策略运行诊断" hidden><p id="personal-diagnostics-summary"></p><p id="personal-diagnostics-issue" class="diagnostic-issue" hidden></p></div>
-        </div></div>
-        <dl id="personal-stats" class="personal-stats" hidden><div><dt>总击杀</dt><dd id="my-kills">0</dd></div><div><dt>参赛场次</dt><dd id="my-rounds">0</dd></div><div><dt>场均击杀</dt><dd id="my-average">—</dd></div></dl>
-        <div class="personal-actions"><button id="admin-button" class="button" type="button" hidden>赛场管理</button><button id="join" class="button button-primary" type="button" aria-controls="editor">创建坦克</button></div>
-      </section>
-      <p class="page-status" id="notice" role="status"></p>
     </main>
 
-    <dialog id="rules" class="rules" aria-labelledby="rules-title">
-      <div class="dialog-head"><h2 id="rules-title">TankAgent 玩法</h2><button class="button button-small" data-close="rules" type="button" aria-label="关闭玩法说明">关闭</button></div>
+    <dialog id="rules" class="rules" closedby="any" aria-labelledby="rules-title">
+      <div class="dialog-head"><h1 id="rules-title">TankAgent 玩法说明</h1><button class="button button-small" data-close="rules" type="button" aria-label="关闭玩法说明">关闭</button></div>
       <dl class="rules-list">
-        <div><dt>观战</dt><dd>打开页面即可观战。点地图上的坦克或战绩榜里的玩家，可查看决策和当前、上一版策略的表现。</dd></div>
-        <div><dt>参赛</dt><dd>登录后创建一台坦克，提交 JavaScript 策略。编辑器提供可运行示例和可复制的 AI 提示词。关掉页面或退出登录后，坦克仍继续参赛。</dd></div>
-        <div><dt>比赛</dt><dd>至少两台坦克在场才计时，每场 <span id="rules-minutes"></span> 分钟，倒数复活中的坦克也算在场。人数不足会暂停，凑齐后从原进度继续。</dd></div>
-        <div><dt>交战</dt><dd>坦克有 <span id="rules-health"></span> 点血，每次中弹扣 1 点。击毁对手记一次击杀，反弹自毁只计阵亡。炮弹最多反弹 <span id="rules-bounces"></span> 次，被击毁后 <span id="rules-respawn"></span> 秒复活。</dd></div>
+        <div><dt>观战</dt><dd>打开页面即可实时观战。点地图上的坦克或榜单选手，可透视折射瞄准线、实时决策以及策略表现；点击实时战况中的击杀记录可开启 18 秒慢镜回放。</dd></div>
+        <div><dt>参赛</dt><dd>登录后创建坦克并提交策略即可上场作战。关闭页面或退出后坦克仍继续参赛；单人在场时系统自动派驻不计分的训练陪练 AI。</dd></div>
+        <div><dt>比赛</dt><dd>至少两台坦克在场才计时，每场 <span id="rules-minutes"></span> 分钟，最后 20 秒进入决胜时刻（全场装填提速 25%）。人数不足会暂停，凑齐后从原进度继续。</dd></div>
+        <div><dt>交战</dt><dd>坦克基础有 <span id="rules-health"></span> 点血，每次中弹扣 1 点。击毁对手记一次击杀；连续击杀 3 台以上触发悬赏标识，终结悬赏目标额外奖励 +1 击杀；反弹自毁只计阵亡。普通炮弹最多反弹 <span id="rules-bounces"></span> 次，被击毁后 <span id="rules-respawn"></span> 秒复活。</dd></div>
         <div><dt>战绩榜</dt><dd>
           单场累计在场满 <span id="rules-min-participation"></span> 秒才计入有效场次，暂停期间不累计时间。三张榜每 <span id="rules-ranking-interval"></span> 秒轮换，也可手动切换或暂停。
           <ul>
             <li>累计榜显示总击杀、本场击杀、有效场次和场均。短场击杀仍计入总击杀。</li>
             <li>近期榜显示最近 <span id="rules-recent-limit"></span> 场有效对局的 K/D 和归一击杀占比，100% 表示同场均分。</li>
-            <li>Elo 试运行榜从 <span id="rules-elo-start"></span> 分起算。场内至少有一次双方都达标的击杀才计分。删场后重算后续 Elo，重置赛局时恢复初始分。</li>
+            <li>Elo 试运行榜从 <span id="rules-elo-start"></span> 分起算，采用平滑分差公式结算。删场后重算后续 Elo，重置赛局时恢复初始分。</li>
           </ul>
         </dd></div>
-        <div><dt>地形</dt><dd>每 <span id="rules-stage-capacity"></span> 台为一档。超过当前容量时下一场扩一档。连续 <span id="rules-shrink-rounds"></span> 个完整场次的最高人数都能容纳在下一小档，才在下一场开局缩一档。同档短墙换位提前 <span id="rules-wall-warning"></span> 秒尝试预告，橙色标旧位置，蓝色虚线标新位置。</dd></div>
+        <div><dt>地形</dt><dd>多套对称主题地图按场次轮换。每 <span id="rules-stage-capacity"></span> 台为一档，超过当前容量时按人数直接扩档；连续 <span id="rules-shrink-rounds"></span> 个完整场次的最高人数都能容纳在下一小档，才在下一场开局缩一档。场中掩体换位提前 <span id="rules-wall-warning"></span> 秒预告，橙色标旧位置，蓝色虚线标新位置。</dd></div>
         <div><dt>信标</dt><dd id="rules-beacon"></dd></div>
         <div><dt>僵局</dt><dd>双车对战时，双方长期困在小范围，或一台停住、另一台在附近绕圈，赛场会根据约 <span id="rules-stalemate"></span> 秒的轨迹判断是否重新布阵，保留时间和血量。</dd></div>
       </dl>
       <form method="dialog" class="rules-actions"><button class="button button-primary" type="submit" autofocus>开始观战</button></form>
     </dialog>
 
-    <dialog id="auth" aria-labelledby="auth-title">
-      <div class="dialog-head"><div><h2 id="auth-title">登录 TankAgent</h2><p id="auth-description">登录后可以创建和管理自己的坦克。</p></div><button class="button button-small" data-close="auth" type="button" aria-label="关闭登录窗口">关闭</button></div>
+    <dialog id="auth" closedby="any" aria-labelledby="auth-title">
+      <div class="dialog-head"><div><h1 id="auth-title">登录 TankAgent</h1><p id="auth-description">登录后可以创建和管理自己的战车策略。</p></div><button class="button button-small" data-close="auth" type="button" aria-label="关闭登录窗口">关闭</button></div>
       <div class="auth-switch" id="auth-switch"><button type="button" id="sign-in-tab" aria-pressed="true">普通登录</button><button type="button" id="sign-up-tab" aria-pressed="false">注册账号</button></div>
       <form id="auth-form" class="auth-form">
         <label for="username">用户名</label><input id="username" name="username" autocomplete="username" required maxlength="24" placeholder="2–24 个字符" />
@@ -176,7 +273,7 @@
 
     <dialog id="feishu-link-dialog" aria-labelledby="feishu-link-title">
       <div class="dialog-head">
-        <div><h2 id="feishu-link-title">绑定已有账号</h2><p>找到同名普通账号。验证原密码后，两种登录方式会共用坦克和战绩。</p></div>
+        <div><h1 id="feishu-link-title">绑定已有账号</h1><p>找到同名普通账号。验证原密码后，两种登录方式会共用坦克和战绩。</p></div>
         <button class="button button-small" data-close="feishu-link-dialog" type="button">关闭</button>
       </div>
       <form id="feishu-link-form" class="auth-form">
@@ -191,8 +288,8 @@
       </form>
     </dialog>
 
-    <dialog id="admin" class="admin" aria-labelledby="admin-title">
-      <div class="dialog-head"><div><h2 id="admin-title">赛场管理</h2><p id="admin-role"></p></div><button class="button button-small" data-close="admin" type="button">关闭</button></div>
+    <dialog id="admin" class="admin" closedby="any" aria-labelledby="admin-title">
+      <div class="dialog-head"><div><h1 id="admin-title">赛场管理</h1><p id="admin-role"></p></div><button class="button button-small" data-close="admin" type="button">关闭</button></div>
       <div class="auth-switch"><button type="button" id="admin-players-tab" aria-pressed="true">玩家与坦克</button><button type="button" id="admin-rounds-tab" aria-pressed="false">轮次战绩</button></div>
       <section id="admin-players" aria-label="玩家与坦克">
         <form id="admin-search-form" class="admin-tools"><input id="admin-search" type="search" maxlength="100" aria-label="按用户名搜索" placeholder="按用户名搜索" /><button type="submit" class="button button-small">搜索</button></form>

@@ -8,7 +8,22 @@ type Decision = { elapsedMs: number } & ({ action: Action; issue?: never } | { a
 interface Instance { code: string; run: (input: BotState, limit: number) => Decision; dispose: () => void }
 const instances = new Map<number, Instance>();
 
+const WRAPPER_HEADER_LINES = 6;
+
+function extractUserLine(text: string, maxLines: number) {
+  const match = /strategy\.js:(\d+)/.exec(text);
+  if (!match) return undefined;
+  const line = Number(match[1]) - WRAPPER_HEADER_LINES;
+  return line >= 1 && line <= maxLines ? line : undefined;
+}
+
+function cleanErrorText(raw: unknown) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 110);
+}
+
 function compile(code: string): Instance {
+  const maxLines = code.split("\n").length;
   const runtime: QuickJSRuntime = quickJS.newRuntime();
   runtime.setMemoryLimit(BOT_LIMITS.memoryBytes);
   runtime.setMaxStackSize(BOT_LIMITS.stackBytes);
@@ -23,33 +38,52 @@ function compile(code: string): Instance {
 
   const dispose = () => { fn?.dispose(); context.dispose(); runtime.dispose(); };
   try {
-    const result = context.evalCode(`(() => {
-      'use strict';
-      const parse = JSON.parse;
-      const slice = Function.prototype.call.bind(String.prototype.slice);
-      const setup = () => {
-        ${code}
-        if (typeof decide !== 'function') throw new Error('missing decide');
-        return decide;
-      };
-      const decision = setup();
-      return payload => {
-        try {
-          const action = decision(parse(payload));
-          if (typeof action !== 'object' || action === null) return -1;
-          const move = action.move, turn = action.turn, fire = action.fire;
-          if ((move !== -1 && move !== 0 && move !== 1) || (turn !== -1 && turn !== 0 && turn !== 1)
-              || typeof fire !== 'boolean') return -1;
-          return (move + 1) * 6 + (turn + 1) * 2 + (fire ? 1 : 0);
-        } catch (error) {
-          const message = typeof error === 'string' ? error : error?.message;
-          return typeof message === 'string' ? slice(message, 0, 120) : '';
-        }
-      };
-    })()`);
+    const result = context.evalCode(`(() => {\n` +
+      `'use strict';\n` +
+      `const parse = JSON.parse;\n` +
+      `const slice = Function.prototype.call.bind(String.prototype.slice);\n` +
+      `const findLine = RegExp.prototype.exec.bind(/strategy\\.js:(\\d+)/);\n` +
+      `const setup = () => {\n` +
+      `${code}\n` +
+      `if (typeof decide !== 'function') throw new Error('请定义同步函数 function decide(state)');\n` +
+      `return decide;\n` +
+      `};\n` +
+      `const decision = setup();\n` +
+      `return payload => {\n` +
+      `  try {\n` +
+      `    const action = decision(parse(payload));\n` +
+      `    if (typeof action !== 'object' || action === null) return -1;\n` +
+      `    const move = action.move, turn = action.turn, fire = action.fire;\n` +
+      `    if ((move !== -1 && move !== 0 && move !== 1) || (turn !== -1 && turn !== 0 && turn !== 1)\n` +
+      `        || typeof fire !== 'boolean') return -1;\n` +
+      `    return (move + 1) * 6 + (turn + 1) * 2 + (fire ? 1 : 0);\n` +
+      `  } catch (error) {\n` +
+      `    const message = typeof error === 'string' ? error : error?.message;\n` +
+      `    const stack = typeof error?.stack === 'string' ? error.stack : '';\n` +
+      `    const hit = stack ? findLine(stack) : null;\n` +
+      `    const prefix = hit ? hit[1] + ':' : '0:';\n` +
+      `    return prefix + (typeof message === 'string' ? slice(message, 0, 120) : '');\n` +
+      `  }\n` +
+      `};\n` +
+      `})()`, "strategy.js");
     if (result.error) {
+      let detail = "";
+      let line: number | undefined;
+      try {
+        const dumped = context.dump(result.error) as { message?: string; stack?: string } | string;
+        if (typeof dumped === "string") {
+          detail = cleanErrorText(dumped);
+          line = extractUserLine(dumped, maxLines);
+        } else if (dumped && typeof dumped === "object") {
+          detail = cleanErrorText(dumped.message);
+          line = extractUserLine(`${dumped.stack ?? ""} ${dumped.message ?? ""}`, maxLines);
+        }
+      } catch { /* Fallback to generic load message if dump fails. */ }
       result.error.dispose();
-      throw new Error("无法加载算法。请检查 JavaScript 语法并提供同步函数 decide(state)。");
+      const location = line ? `（第 ${line} 行）` : "";
+      throw new Error(detail
+        ? `无法加载算法${location}：${detail}`
+        : `无法加载算法${location}。请检查 JavaScript 语法并提供同步函数 decide(state)。`);
     }
     fn = result.value;
     const functionHandle = fn;
@@ -75,8 +109,16 @@ function compile(code: string): Instance {
           try {
             const type = context.typeof(result.value);
             if (type === "string") {
-              const message = context.getString(result.value).replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
-              return { elapsedMs, issue: { kind: "exception", ...(message && { message }) } };
+              const raw = context.getString(result.value);
+              const colon = raw.indexOf(":");
+              const rawLine = colon > 0 ? Number(raw.slice(0, colon)) - WRAPPER_HEADER_LINES : 0;
+              const line = rawLine >= 1 && rawLine <= maxLines ? rawLine : undefined;
+              const text = cleanErrorText(colon >= 0 ? raw.slice(colon + 1) : raw);
+              const message = line ? (text ? `第 ${line} 行 · ${text}` : `第 ${line} 行抛出异常`) : text;
+              return {
+                elapsedMs,
+                issue: { kind: "exception", ...(message && { message }), ...(line && { line }) },
+              };
             }
             if (type !== "number") return { elapsedMs, issue: { kind: "invalid-action" } };
             const value = context.getNumber(result.value);
@@ -121,7 +163,7 @@ process.on("message", (raw: BotRequest) => {
       }
       response.actions = [];
       response.readings = [];
-      const visibleTanks = raw.world.tanks.map(({ reloadMs: _reloadMs, ...tank }) => tank);
+      const visibleTanks = raw.world.tanks.map(({ reloadMs: _r, overdriveMs: _o, ricochetMs: _ri, shieldMs: _s, ...tank }) => tank);
       for (const { id, code } of raw.programs) {
         const self = raw.world.tanks.find(tank => tank.id === id);
         if (!self) continue;
@@ -133,8 +175,15 @@ process.on("message", (raw: BotRequest) => {
             instance = compile(code);
             instances.set(id, instance);
           }
-          const { action, elapsedMs, issue } = instance.run({ self, enemies: visibleTanks.filter(tank => tank.id !== id),
-            bullets: raw.world.shots, map: raw.world.map, beacon: raw.world.beacon, wallChange: raw.world.wallChange }, BOT_LIMITS.decisionMs);
+          const { action, elapsedMs, issue } = instance.run({
+            self,
+            enemies: visibleTanks.filter(tank => tank.id !== id),
+            bullets: raw.world.shots,
+            map: raw.world.map,
+            beacon: raw.world.beacon,
+            ...(raw.world.beaconPreview ? { beaconPreview: raw.world.beaconPreview } : {}),
+            wallChange: raw.world.wallChange,
+          }, BOT_LIMITS.decisionMs);
           if (action) response.actions.push([id, action]);
           response.readings.push([id, elapsedMs, issue]);
         } catch { response.readings.push([id, null, { kind: "load-error" }]); }

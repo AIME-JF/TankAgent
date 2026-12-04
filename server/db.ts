@@ -420,12 +420,13 @@ export class Store {
   settle({ playingRound: round, credited, victims, closed, hasFullRoundStats, hasFullEloStats }:
     Pick<ReturnType<Arena["step"]>, "playingRound" | "credited" | "victims" | "closed" | "hasFullRoundStats" | "hasFullEloStats">, joined: number[]) {
     const mark = this.db.prepare("UPDATE tanks SET joined_round = ? WHERE user_id = ? AND joined_round <> ?");
-    const award = this.db.prepare("UPDATE tanks SET total_kills = total_kills + 1, round_kills = round_kills + 1 WHERE user_id = ?");
+    const award = this.db.prepare("UPDATE tanks SET total_kills = total_kills + ?, round_kills = round_kills + ? WHERE user_id = ?");
     for (const id of joined) mark.run(round, id, round);
     const record = this.strategyActivityStatement();
-    for (const { id, version } of credited) {
-      award.run(id);
-      if (version !== undefined) record.run(id, version, round, 0, 1);
+    for (const { id, version, bonusKills = 0 } of credited) {
+      const amount = 1 + bonusKills;
+      award.run(amount, amount, id);
+      if (version !== undefined) record.run(id, version, round, 0, amount);
     }
     if (victims.length) {
       const recordDeath = this.db.prepare("UPDATE tanks SET round_deaths = round_deaths + 1 WHERE user_id = ?");

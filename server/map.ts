@@ -1,86 +1,83 @@
-import { MAP_RULES, PHYSICS, type ArenaMap, type Point, type Wall } from "../shared/protocol.js";
+import { MAP_RULES, MAP_THEMES, PHYSICS, type ArenaMap, type Point, type Wall } from "../shared/protocol.js";
 
 const WALL_MARGIN = 36;
-const LAYOUT_VERSION = 3;
+const LAYOUT_VERSION = 4;
+const THEME_COUNT = MAP_THEMES.length;
 const { initialWidth, initialHeight, growWidth, growHeight, wallThickness, mainLaneWidth } = MAP_RULES;
 
-const horizontal = (left: number, right: number, y: number): Wall =>
-  ({ x: left, y: y - wallThickness / 2, width: right - left, height: wallThickness });
-const vertical = (x: number, top: number, bottom: number): Wall =>
-  ({ x: x - wallThickness / 2, y: top, width: wallThickness, height: bottom - top });
-
-const BASE_WALLS = [
-  horizontal(151, 352, 139), vertical(252, 135, 270), horizontal(248, 397, 266),
-  vertical(724, 110, 239), horizontal(565, 728, 235), vertical(569, 231, 356), horizontal(565, 658, 352),
-  horizontal(821, 944, 216), vertical(825, 212, 394), horizontal(742, 829, 390),
-  vertical(159, 311, 460), horizontal(155, 368, 456), vertical(364, 380, 460),
-];
-const BASE_SLOTS = [
-  horizontal(105, 177, 230), horizontal(231, 295, 360),
-  horizontal(810, 894, 121), horizontal(895, 969, 437), vertical(641, 108, 161),
-];
+const horizontal = (left: number, right: number, y: number): Wall => {
+  const l = Math.round(Math.min(left, right));
+  const r = Math.round(Math.max(left, right));
+  return { x: l, y: Math.round(y) - wallThickness / 2, width: Math.max(24, r - l), height: wallThickness };
+};
+const vertical = (x: number, top: number, bottom: number): Wall => {
+  const t = Math.round(Math.min(top, bottom));
+  const b = Math.round(Math.max(top, bottom));
+  return { x: Math.round(x) - wallThickness / 2, y: t, width: wallThickness, height: Math.max(24, b - t) };
+};
+const mirrorWall = (wall: Wall, width: number, height: number): Wall => ({
+  x: width - wall.x - wall.width,
+  y: height - wall.y - wall.height,
+  width: wall.width,
+  height: wall.height,
+});
 
 type Waypoint = [x: number, y: number];
 
 function passages(...route: Waypoint[]): Wall[] {
   return route.slice(1).map(([x, y], index) => {
     const [fromX, fromY] = route[index];
-    return { x: Math.min(x, fromX) - mainLaneWidth / 2, y: Math.min(y, fromY) - mainLaneWidth / 2,
-      width: Math.abs(x - fromX) + mainLaneWidth, height: Math.abs(y - fromY) + mainLaneWidth };
+    return {
+      x: Math.min(x, fromX) - mainLaneWidth / 2,
+      y: Math.min(y, fromY) - mainLaneWidth / 2,
+      width: Math.abs(x - fromX) + mainLaneWidth,
+      height: Math.abs(y - fromY) + mainLaneWidth,
+    };
   });
 }
 
-function mainPassages(width: number, height: number) {
+function perimeterPassages(width: number, height: number) {
   const right = width - 64;
   const bottom = height - 55;
-  return [
-    ...passages([64, 55], [right, 55], [right, bottom], [64, bottom], [64, 55]),
-    ...passages([459, 55], [459, 188], [482, 188], [482, 390], [448, 390], [448, bottom]),
-  ];
+  return passages([64, 55], [right, 55], [right, bottom], [64, bottom], [64, 55]);
 }
 
 export interface WallShift { index: number; remove: Wall; add: Wall }
 export interface TerrainOccupant extends Point { radius: number }
 
-function stageSize(stage: number) {
+interface ThemeGeometry {
+  width: number;
+  height: number;
+  lanes: Wall[];
+  fixed: Wall[];
+  slots: Wall[];
+}
+
+const geometryCache = new Map<string, ThemeGeometry>();
+
+export function stageSize(stage: number) {
   return { width: initialWidth + (stage - 1) * growWidth, height: initialHeight + (stage - 1) * growHeight };
 }
 
-function coverSlots(stage: number) {
-  const slots = [...BASE_SLOTS];
-  for (let previous = 1; previous < stage; previous++) {
-    const y = previous % 2 ? 382 : 495;
-    slots.push(vertical(stageSize(previous).width + 59, y, y + 76));
-  }
-  return slots;
+function normalizeTheme(theme: number | undefined) {
+  return (((theme ?? 0) % THEME_COUNT) + THEME_COUNT) % THEME_COUNT;
 }
 
-function fixedWalls(stage: number) {
-  const walls = [...BASE_WALLS];
-  for (let previous = 1; previous < stage; previous++) {
-    const { width, height } = stageSize(previous);
-    const x = width + 55;
-    const y = previous % 2 ? 165 : 278;
-    const southWallStart = previous % 2 ? 230 : 614;
-    walls.push(vertical(x, y, y + 105), horizontal(x - 42, x + 4, y + 101),
-      horizontal(southWallStart, southWallStart + 112, height - 24));
-  }
-  return walls;
-}
-
-export function initialMap(): ArenaMap {
-  return { ...stageSize(1), stage: 1, revision: 1, layoutVersion: LAYOUT_VERSION, walls: [...fixedWalls(1), BASE_SLOTS[0]] };
-}
-
-export function needsTerrainUpdate(map: ArenaMap, stage: number) {
-  const { width, height } = stageSize(stage);
-  return map.layoutVersion !== LAYOUT_VERSION || map.stage !== stage || map.width !== width || map.height !== height;
-}
-
-function touches(wall: Wall, x: number, y: number, radius: number) {
+export function touches(wall: Wall, x: number, y: number, radius: number) {
   const dx = x - Math.max(wall.x, Math.min(x, wall.x + wall.width));
   const dy = y - Math.max(wall.y, Math.min(y, wall.y + wall.height));
   return dx * dx + dy * dy <= radius * radius;
+}
+
+export function wallDistance(map: ArenaMap, x: number, y: number) {
+  let nearestSquared = Infinity;
+  for (const wall of map.walls) {
+    const dx = x - Math.max(wall.x, Math.min(x, wall.x + wall.width));
+    const dy = y - Math.max(wall.y, Math.min(y, wall.y + wall.height));
+    const squared = dx * dx + dy * dy;
+    if (squared < nearestSquared) nearestSquared = squared;
+  }
+  return Math.sqrt(nearestSquared);
 }
 
 function nearWall(wall: Wall, occupants: readonly Point[]) {
@@ -96,17 +93,248 @@ function sameWall(a: Wall, b: Wall) {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
-function keepsMainLanes(wall: Wall, lanes: readonly Wall[]) {
+function keepsLanes(wall: Wall, lanes: readonly Wall[]) {
   return lanes.every(lane => separated(wall, lane, 0));
 }
 
-function clearSlot(slot: Wall, walls: readonly Wall[], lanes: readonly Wall[]) {
-  return keepsMainLanes(slot, lanes) && walls.every(wall => separated(wall, slot, mainLaneWidth));
+function clearSlot(slot: Wall, walls: readonly Wall[], lanes: readonly Wall[], width: number, height: number) {
+  return slot.x >= 98 && slot.x + slot.width <= width - 98
+    && slot.y >= 90 && slot.y + slot.height <= height - 90
+    && keepsLanes(slot, lanes)
+    && walls.every(wall => separated(wall, slot, mainLaneWidth));
+}
+
+function tryAddPair(walls: Wall[], moduleWalls: readonly Wall[], width: number, height: number, lanes: readonly Wall[], gap = mainLaneWidth + 2) {
+  const mirrored = moduleWalls.map(wall => mirrorWall(wall, width, height));
+  const combined = [...moduleWalls, ...mirrored];
+  for (const wall of combined) {
+    if (wall.x < 98 || wall.x + wall.width > width - 98 || wall.y < 90 || wall.y + wall.height > height - 90) return false;
+    if (!keepsLanes(wall, lanes)) return false;
+  }
+  for (const first of moduleWalls) {
+    for (const second of mirrored) {
+      if (!separated(first, second, gap)) return false;
+    }
+  }
+  for (const wall of combined) {
+    if (!walls.every(existing => separated(wall, existing, gap))) return false;
+  }
+  walls.push(...combined);
+  return true;
+}
+
+function themeGeometry(stage: number, rawTheme?: number): ThemeGeometry {
+  const theme = normalizeTheme(rawTheme);
+  const key = `${stage}:${theme}`;
+  const cached = geometryCache.get(key);
+  if (cached) return cached;
+
+  const { width, height } = stageSize(stage);
+  const cx = Math.round(width / 2);
+  const cy = Math.round(height / 2);
+  const rx = width / 2 - 104;
+  const ry = height / 2 - 96;
+  const ux = (t: number) => Math.round(cx + t * rx);
+  const uy = (t: number) => Math.round(cy + t * ry);
+  const scale = 1 + Math.min(stage - 1, 5) * 0.07;
+  const len = (base: number) => Math.round(base * scale);
+  const lanes = perimeterPassages(width, height);
+  const fixed: Wall[] = [];
+
+  if (theme === 0) {
+    // 十字回廊: 4 quadrant L-bastions framing N/S & E/W central corridors
+    const x1 = ux(-0.24), y1 = uy(-0.74);
+    tryAddPair(fixed, [horizontal(x1 - len(142), x1 + 4, y1), vertical(x1, y1 - 4, Math.min(cy - 40, y1 + len(96)))], width, height, lanes);
+    const x2 = ux(0.46), y2 = uy(-0.66);
+    tryAddPair(fixed, [horizontal(x2 - 4, x2 + len(132), y2), vertical(x2, y2 - 4, Math.min(cy - 38, y2 + len(92)))], width, height, lanes);
+    const x3 = ux(-0.84), y3 = uy(-0.18);
+    tryAddPair(fixed, [vertical(x3, y3 - len(56), y3 + len(58))], width, height, lanes);
+    const x4 = ux(0.08), y4 = uy(-0.82);
+    tryAddPair(fixed, [horizontal(x4 - len(56), x4 + len(56), y4)], width, height, lanes);
+  } else if (theme === 1) {
+    // 双环折角: inner & outer bank-shot corners with pocket-free diagonal lanes
+    const x1 = ux(-0.42), y1 = uy(-0.74);
+    tryAddPair(fixed, [horizontal(x1 - 4, x1 + len(132), y1), vertical(x1, y1 - 4, Math.min(cy - 40, y1 + len(94)))], width, height, lanes);
+    const x2 = ux(-0.82), y2 = uy(0.74);
+    tryAddPair(fixed, [horizontal(x2 - 4, x2 + len(124), y2), vertical(x2 + len(124) - 4, Math.max(cy + 40, y2 - len(92)), y2 + 4)], width, height, lanes);
+    const x3 = ux(-0.76), y3 = uy(-0.26);
+    tryAddPair(fixed, [vertical(x3, y3 - len(52), y3 + len(56))], width, height, lanes);
+    const x4 = ux(0.16), y4 = uy(-0.42);
+    tryAddPair(fixed, [horizontal(x4 - len(52), x4 + len(56), y4)], width, height, lanes);
+  } else if (theme === 2) {
+    // 错列矩阵: 3-lane weave T-pillars and staggered screens
+    const x1 = ux(-0.42), y1 = uy(-0.06);
+    tryAddPair(fixed, [vertical(x1, y1 - len(52), y1 + len(54)), horizontal(x1 - len(46), x1 + len(46), y1)], width, height, lanes);
+    const x2 = ux(0.08), y2 = uy(-0.82);
+    tryAddPair(fixed, [horizontal(x2 - len(72), x2 + len(72), y2)], width, height, lanes);
+    const x3 = ux(-0.72), y3 = uy(-0.84);
+    tryAddPair(fixed, [horizontal(x3 - len(52), x3 + len(58), y3)], width, height, lanes);
+    const x4 = ux(-0.84), y4 = uy(0.82);
+    tryAddPair(fixed, [vertical(x4, Math.max(cy + 42, y4 - len(68)), y4 + 4), horizontal(x4 - 4, x4 + len(82), y4)], width, height, lanes);
+  } else {
+    // 四象堡垒: 4 symmetric corner citadels around an open central coliseum
+    const x1 = ux(-0.54), y1 = uy(-0.52);
+    tryAddPair(fixed, [horizontal(x1 - len(128), x1 + 4, y1), vertical(x1, Math.max(94, y1 - len(84)), y1 + 4)], width, height, lanes);
+    const x2 = ux(0.54), y2 = uy(-0.52);
+    tryAddPair(fixed, [horizontal(x2 - 4, x2 + len(128), y2), vertical(x2, Math.max(94, y2 - len(84)), y2 + 4)], width, height, lanes);
+    const x3 = ux(-0.84), y3 = cy;
+    tryAddPair(fixed, [horizontal(x3 - len(36), x3 + len(58), y3)], width, height, lanes);
+    const x4 = ux(-0.08), y4 = uy(-0.78);
+    tryAddPair(fixed, [horizontal(x4 - len(62), x4 + len(62), y4)], width, height, lanes);
+  }
+
+  const slotLen = Math.round(64 * Math.min(1.3, scale));
+  const halfSlot = Math.round(slotLen / 2);
+  const rawSlotPool: Wall[] = theme % 2 === 0
+    ? [horizontal(cx - halfSlot, cx + halfSlot, cy), vertical(cx, cy - halfSlot, cy + halfSlot)]
+    : [vertical(cx, cy - halfSlot, cy + halfSlot), horizontal(cx - halfSlot, cx + halfSlot, cy)];
+
+  const symAnchors: readonly [number, number, "h" | "v"][] = [
+    [-0.22, 0.0, "v"], [0.0, -0.44, "h"], [-0.52, 0.08, "v"], [-0.58, 0.62, "h"],
+    [0.58, -0.68, "h"], [-0.28, -0.82, "h"], [0.30, -0.82, "h"], [-0.84, 0.42, "h"],
+    [-0.84, -0.48, "h"], [-0.66, -0.22, "v"], [-0.36, 0.48, "v"], [-0.14, 0.36, "h"],
+    [-0.74, 0.82, "h"], [0.74, -0.82, "h"], [-0.86, 0.0, "v"], [0.0, -0.86, "h"],
+  ];
+  for (let index = 0; index < symAnchors.length; index++) {
+    const [tx, ty, dir] = symAnchors[(index + theme * 3) % symAnchors.length];
+    const sx = ux(tx), sy = uy(ty);
+    const wall = dir === "h" ? horizontal(sx - halfSlot, sx + halfSlot, sy) : vertical(sx, sy - halfSlot, sy + halfSlot);
+    rawSlotPool.push(wall, mirrorWall(wall, width, height));
+  }
+  for (let gy = 104 + (theme % 2) * 14; gy <= cy; gy += 28) {
+    for (let gx = 118 + (theme >> 1) * 18; gx <= width - 118; gx += 44) {
+      const hWall = horizontal(gx - halfSlot, gx + halfSlot, gy);
+      const vWall = vertical(gx, gy - halfSlot, gy + halfSlot);
+      if ((gx + gy + theme) % 2 === 0) rawSlotPool.push(hWall, mirrorWall(hWall, width, height), vWall, mirrorWall(vWall, width, height));
+      else rawSlotPool.push(vWall, mirrorWall(vWall, width, height), hWall, mirrorWall(hWall, width, height));
+    }
+  }
+
+  const collectSlots = (wallList: readonly Wall[]) => {
+    const picked: Wall[] = [];
+    for (const slot of rawSlotPool) {
+      if (!clearSlot(slot, wallList, lanes, width, height)) continue;
+      if (picked.some(existing => sameWall(existing, slot))) continue;
+      const isCenter = Math.abs(slot.x + slot.width / 2 - cx) <= 4 && Math.abs(slot.y + slot.height / 2 - cy) <= 4;
+      const conflicts = picked.filter(existing => !separated(existing, slot, mainLaneWidth));
+      const onlyCenterFlip = isCenter && conflicts.length === 1
+        && Math.abs(conflicts[0].x + conflicts[0].width / 2 - cx) <= 4
+        && Math.abs(conflicts[0].y + conflicts[0].height / 2 - cy) <= 4;
+      if (conflicts.length && !onlyCenterFlip) continue;
+      picked.push(slot);
+      if (picked.length >= 10) break;
+    }
+    return picked;
+  };
+
+  let slots = collectSlots(fixed);
+
+  // Populate intermediate & outer cover rings progressively (+1 symmetric pair per stage) so large maps stay balanced without bloating QuickJS raycasts
+  if (stage >= 2) {
+    const extraModules: readonly Wall[][] = [
+      [horizontal(ux(-0.66) - len(46), ux(-0.66) + len(46), uy(-0.42))],
+      [horizontal(ux(0.66) - len(46), ux(0.66) + len(46), uy(-0.42))],
+      [vertical(ux(-0.20), uy(-0.18) - len(42), uy(-0.18) + len(42))],
+      [vertical(ux(0.62), cy - len(44), cy + len(44))],
+      [horizontal(cx - len(54), cx + len(54), uy(-0.88))],
+      [vertical(ux(-0.88), uy(0.38) - len(44), uy(0.38) + len(44))],
+      [horizontal(ux(-0.48) - len(46), ux(-0.48) + len(46), uy(-0.86))],
+      [horizontal(ux(0.48) - len(46), ux(0.48) + len(46), uy(-0.86))],
+      [vertical(ux(-0.68), uy(-0.78), uy(-0.78) + len(74)), horizontal(ux(-0.68) - 4, ux(-0.68) + len(74), uy(-0.78))],
+      [vertical(ux(0.68), uy(-0.78), uy(-0.78) + len(74)), horizontal(ux(0.68) - len(74), ux(0.68) + 4, uy(-0.78))],
+    ];
+    const maxExtraPairs = Math.min(stage - 1, 3) + Math.floor(Math.max(0, stage - 4) / 2);
+    const minRequiredSlots = stage >= 5 ? 7 : 6;
+    let addedPairs = 0;
+    for (let index = 0; index < extraModules.length && addedPairs < maxExtraPairs; index++) {
+      const mod = extraModules[(index + theme * 3) % extraModules.length];
+      const snapshot = fixed.length;
+      if (tryAddPair(fixed, mod, width, height, lanes, mainLaneWidth + 6)) {
+        const remaining = collectSlots(fixed);
+        if (remaining.length < minRequiredSlots) fixed.length = snapshot;
+        else {
+          slots = remaining;
+          addedPairs++;
+        }
+      }
+    }
+  }
+
+  const result: ThemeGeometry = { width, height, lanes, fixed, slots };
+  if (geometryCache.size >= 64) geometryCache.clear();
+  geometryCache.set(key, result);
+  return result;
+}
+
+function activeSlotTargetCount(stage: number) {
+  return stage >= 5 ? 3 : 2;
+}
+
+function selectInitialSlots(geometry: ThemeGeometry, stage: number, occupants: readonly TerrainOccupant[]) {
+  const target = activeSlotTargetCount(stage);
+  const { width, height, fixed, slots } = geometry;
+  const clearOfOccupants = slots.filter(wall => !occupants.some(({ x, y, radius }) => touches(wall, x, y, radius)));
+  const ordered = [...clearOfOccupants, ...slots.filter(wall => !clearOfOccupants.includes(wall))];
+  const chosen: Wall[] = [];
+  for (const slot of ordered) {
+    if (!chosen.every(existing => separated(existing, slot, mainLaneWidth))) continue;
+    const candidate: ArenaMap = { width, height, stage, revision: 1, walls: [...fixed, ...chosen, slot] };
+    if (!connected(candidate)) continue;
+    chosen.push(slot);
+    if (chosen.length >= target) break;
+  }
+  return chosen;
+}
+
+export function initialMap(theme = 0): ArenaMap {
+  const normalized = normalizeTheme(theme);
+  const geometry = themeGeometry(1, normalized);
+  const slots = selectInitialSlots(geometry, 1, []);
+  return {
+    width: geometry.width,
+    height: geometry.height,
+    stage: 1,
+    revision: 1,
+    theme: normalized,
+    layoutVersion: LAYOUT_VERSION,
+    walls: [...geometry.fixed, ...slots],
+  };
+}
+
+export function needsTerrainUpdate(map: ArenaMap, stage: number, theme = map.theme ?? 0) {
+  const { width, height } = stageSize(stage);
+  return map.layoutVersion !== LAYOUT_VERSION
+    || map.stage !== stage
+    || normalizeTheme(map.theme) !== normalizeTheme(theme)
+    || map.width !== width
+    || map.height !== height;
 }
 
 export function obstructed(map: ArenaMap, x: number, y: number, radius: number) {
   return x < radius || x > map.width - radius || y < radius || y > map.height - radius
     || map.walls.some(wall => touches(wall, x, y, radius));
+}
+
+const NUDGE_ANGLES = [
+  0, Math.PI / 2, Math.PI, -Math.PI / 2,
+  Math.PI / 4, 3 * Math.PI / 4, -3 * Math.PI / 4, -Math.PI / 4,
+  Math.PI / 8, 3 * Math.PI / 8, 5 * Math.PI / 8, 7 * Math.PI / 8,
+  -7 * Math.PI / 8, -5 * Math.PI / 8, -3 * Math.PI / 8, -Math.PI / 8,
+];
+
+export function nudgePoint(map: ArenaMap, point: Point, radius: number, avoid: readonly Point[] = [], avoidRadius = 0): Point | undefined {
+  const clear = (x: number, y: number) =>
+    !obstructed(map, x, y, radius)
+    && avoid.every(other => (other.x - x) ** 2 + (other.y - y) ** 2 >= avoidRadius ** 2);
+  if (clear(point.x, point.y)) return point;
+  for (let distance = 4; distance <= 76; distance += 4) {
+    for (const angle of NUDGE_ANGLES) {
+      const x = Math.round((point.x + Math.cos(angle) * distance) * 100) / 100;
+      const y = Math.round((point.y + Math.sin(angle) * distance) * 100) / 100;
+      if (clear(x, y)) return { x, y };
+    }
+  }
+  return undefined;
 }
 
 export const CONTACT_EPSILON = 1e-7;
@@ -188,7 +416,7 @@ export function mapContact(map: ArenaMap, start: Point, delta: Point, radius: nu
   return first;
 }
 
-function connected(map: ArenaMap) {
+export function connected(map: ArenaMap) {
   const spacing = 24;
   const columns = Math.floor((map.width - 40) / spacing) + 1;
   const rows = Math.floor((map.height - 40) / spacing) + 1;
@@ -219,50 +447,74 @@ function connected(map: ArenaMap) {
   return open.size === 0;
 }
 
-export function updateRoundTerrain(map: ArenaMap, stage: number, occupants: readonly TerrainOccupant[]) {
-  if (!needsTerrainUpdate(map, stage)) return;
-  const { width, height } = stageSize(stage);
-  const lanes = mainPassages(width, height);
-  const fixed = fixedWalls(stage);
-  const slots = coverSlots(stage).filter(slot => clearSlot(slot, fixed, lanes));
-  const activeSlot = map.layoutVersion === LAYOUT_VERSION
-    ? slots.find(slot => map.walls.some(wall => sameWall(slot, wall))) : undefined;
-  if (fixed.some(wall => !keepsMainLanes(wall, lanes))) return;
-  const ordered = activeSlot ? [activeSlot, ...slots.filter(slot => slot !== activeSlot)] : slots;
-  const available = ordered.filter(wall => !occupants.some(({ x, y, radius }) => touches(wall, x, y, radius)));
-  for (const slot of new Set([...available, ...ordered])) {
-    const candidate = { width, height, stage, revision: map.revision + 1, layoutVersion: LAYOUT_VERSION, walls: [...fixed, slot] };
-    if (connected(candidate)) return candidate;
-  }
-}
-
-export function applyWallShift(map: ArenaMap, shift: WallShift, occupants: readonly Point[]) {
-  if (needsTerrainUpdate(map, map.stage)) return;
-  const { index, remove, add } = shift;
-  const previous = map.walls[index];
-  if (!previous || !sameWall(previous, remove) || sameWall(remove, add)
-    || nearWall(remove, occupants) || nearWall(add, occupants)) return;
-  const slots = coverSlots(map.stage);
-  if (![remove, add].every(wall => slots.some(slot => sameWall(slot, wall)))) return;
-  if (!clearSlot(add, map.walls.filter((_, at) => at !== index), mainPassages(map.width, map.height))) return;
-
-  const walls = [...map.walls];
-  walls[index] = add;
-  const candidate = { ...map, walls, revision: map.revision + 1 };
+export function updateRoundTerrain(
+  map: ArenaMap,
+  stage: number,
+  occupants: readonly TerrainOccupant[],
+  theme = map.layoutVersion === LAYOUT_VERSION ? normalizeTheme((map.theme ?? 0) + 1) : 0,
+) {
+  const targetTheme = normalizeTheme(theme);
+  if (!needsTerrainUpdate(map, stage, targetTheme)) return;
+  const geometry = themeGeometry(stage, targetTheme);
+  if (geometry.fixed.some(wall => !keepsLanes(wall, geometry.lanes))) return;
+  const slots = selectInitialSlots(geometry, stage, occupants);
+  const candidate: ArenaMap = {
+    width: geometry.width,
+    height: geometry.height,
+    stage,
+    revision: map.revision + 1,
+    theme: targetTheme,
+    layoutVersion: LAYOUT_VERSION,
+    walls: [...geometry.fixed, ...slots],
+  };
   return connected(candidate) ? candidate : undefined;
 }
 
-export function planWallShift(map: ArenaMap, occupants: readonly Point[]): WallShift | undefined {
+export function applyWallShift(map: ArenaMap, shift: WallShift) {
   if (needsTerrainUpdate(map, map.stage)) return;
-  const slots = coverSlots(map.stage);
-  const index = map.walls.findIndex(wall => slots.some(slot => sameWall(slot, wall)));
-  if (index < 0) return;
-  const remove = map.walls[index];
-  if (nearWall(remove, occupants)) return;
-  const active = slots.findIndex(slot => sameWall(slot, remove));
-  for (let offset = 1; offset < slots.length; offset++) {
-    const add = slots[(active + offset) % slots.length];
-    const shift = { index, remove, add };
-    if (applyWallShift(map, shift, occupants)) return shift;
+  const { index, remove, add } = shift;
+  const previous = map.walls[index];
+  if (!previous || !sameWall(previous, remove) || sameWall(remove, add)) return;
+  const geometry = themeGeometry(map.stage, map.theme);
+  if (![remove, add].every(wall => geometry.slots.some(slot => sameWall(slot, wall)))) return;
+  const others = map.walls.filter((_, at) => at !== index);
+  if (!clearSlot(add, others, geometry.lanes, map.width, map.height)) return;
+
+  const walls = [...map.walls];
+  walls[index] = add;
+  const candidate: ArenaMap = { ...map, walls, revision: map.revision + 1 };
+  return connected(candidate) ? candidate : undefined;
+}
+
+export function planWallShift(map: ArenaMap, tankOccupants: readonly Point[]): WallShift | undefined {
+  if (needsTerrainUpdate(map, map.stage)) return;
+  const { slots } = themeGeometry(map.stage, map.theme);
+  const movableIndices: number[] = [];
+  for (let index = 0; index < map.walls.length; index++) {
+    if (slots.some(slot => sameWall(slot, map.walls[index]))) movableIndices.push(index);
   }
+  if (!movableIndices.length) return;
+
+  let fallbackClearAdd: WallShift | undefined;
+  let fallbackAny: WallShift | undefined;
+  const startOffset = map.revision % movableIndices.length;
+
+  for (let order = 0; order < movableIndices.length; order++) {
+    const index = movableIndices[(startOffset + order) % movableIndices.length];
+    const remove = map.walls[index];
+    const removeClear = !nearWall(remove, tankOccupants);
+    const activeAt = slots.findIndex(slot => sameWall(slot, remove));
+    if (activeAt < 0) continue;
+    for (let step = 1; step < slots.length; step++) {
+      const add = slots[(activeAt + step + map.revision) % slots.length];
+      if (sameWall(remove, add)) continue;
+      const shift: WallShift = { index, remove, add };
+      if (!applyWallShift(map, shift)) continue;
+      const addClear = !nearWall(add, tankOccupants);
+      if (removeClear && addClear) return shift;
+      if (addClear) fallbackClearAdd ??= shift;
+      fallbackAny ??= shift;
+    }
+  }
+  return fallbackClearAdd ?? fallbackAny;
 }

@@ -58,9 +58,10 @@ export class Bots {
 
   private send(command: BotCommand): Promise<BotResponse> {
     const requestId = ++this.requestId;
+    const coldStart = !this.child?.connected;
     const child = this.getWorker();
     return new Promise(resolveResponse => {
-      const timeout = setTimeout(() => this.retire(child), 1_200);
+      const timeout = setTimeout(() => this.retire(child), coldStart ? 2_500 : 1_200);
       this.requests.set(requestId, response => {
         clearTimeout(timeout);
         this.requests.delete(requestId);

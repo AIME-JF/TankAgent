@@ -4,12 +4,13 @@ import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   DECISION_INTERVAL_MS, DEFAULT_MAX_TANKS, MAX_CODE_LENGTH, MAX_DECISION_BATCH_MS, MAX_TANK_NAME_LENGTH,
-  frameTime, OBSERVER_INTERVAL_MS, TANK_LABELS, type ServerMessage, type TankLabel,
+  frameTime, OBSERVER_INTERVAL_MS, SPARRING_BOT_ID, TANK_LABELS, type ServerMessage, type TankLabel,
 } from "../shared/protocol.js";
-import { Arena, STEP_MS } from "./arena.js";
+import { Arena, STEP_MS, type PersistedArena } from "./arena.js";
 import { installAuth } from "./auth.js";
 import { Bots } from "./bots.js";
 import { Store, type StrategyTime } from "./db.js";
+import { SPARRING_BOT_PROGRAM } from "./sparring-bot.js";
 
 function setting(name: string, fallback: number, min: number, max: number) {
   const value = Number(process.env[name] ?? fallback);
@@ -33,11 +34,31 @@ let arena = new Arena(store.arenaState());
 for (const tank of arena.save().tanks) if (!programs.has(tank.id)) arena.leave(tank.id);
 for (const id of programs.keys()) arena.join(id);
 
+function cleanArenaSnapshot(): PersistedArena {
+  const snap = arena.save();
+  if (!snap.tanks.some(t => t.id === SPARRING_BOT_ID) && !snap.shots.some(s => s.ownerId === SPARRING_BOT_ID)) return snap;
+  return {
+    ...snap,
+    tanks: snap.tanks.filter(t => t.id !== SPARRING_BOT_ID),
+    shots: snap.shots.filter(s => s.ownerId !== SPARRING_BOT_ID),
+  };
+}
+
+function syncSparringBot() {
+  if (programs.size === 1) {
+    if (!arena.has(SPARRING_BOT_ID)) arena.join(SPARRING_BOT_ID);
+  } else if (arena.has(SPARRING_BOT_ID)) {
+    arena.leave(SPARRING_BOT_ID);
+    bots.clearDiagnostics(SPARRING_BOT_ID);
+  }
+}
+syncSparringBot();
+
 function saveProgress<T>(round: number, change: () => T) {
   const result = store.transaction(() => {
     if (strategyTime.size) store.recordStrategyTime(round, strategyTime.values());
     const result = change();
-    store.saveArena(arena.save());
+    store.saveArena(cleanArenaSnapshot());
     return result;
   });
   strategyTime.clear();
@@ -114,7 +135,14 @@ app.get("/api/tank", (req, res) => {
 app.get("/api/tank/diagnostics", (req, res) => {
   const user = account(req);
   if (!user) { res.status(401).json({ error: "请先登录。" }); return; }
-  res.json({ diagnostics: bots.diagnostics(programs.get(user.id), arena.round) });
+  const program = programs.get(user.id);
+  const base = bots.diagnostics(program, arena.round);
+  const combat = arena.has(user.id) ? arena.combatStats(user.id) : undefined;
+  const diagnostics = base ? { ...base, ...(combat && { combat }) }
+    : program && combat ? {
+      version: program.version, sampleCount: 0, averageMs: 0, maxMs: 0, roundTimeouts: 0, lastIssue: null, combat,
+    } : null;
+  res.json({ diagnostics });
 });
 app.get("/api/tank/versions", (req, res) => {
   const user = account(req);
@@ -149,30 +177,41 @@ app.put("/api/tank", async (req, res) => {
     res.status(400).json({ error: "请选择有效的战场标签显示方式。" }); return;
   }
   if (editing.has(id)) { res.status(409).json({ error: "上一份算法正在提交。" }); return; }
-  if (!arena.has(id) && arena.entrants >= maxTanks) { res.status(409).json({ error: "赛场的参赛名额已满。" }); return; }
+  if (!programs.has(id) && programs.size >= maxTanks) { res.status(409).json({ error: "赛场的参赛名额已满。" }); return; }
   const code = submitted.trim();
   editing.add(id);
   try {
     const validationError = await bots.validate(code);
     if (validationError) { res.status(422).json({ error: validationError }); return; }
     if (account(req)?.id !== id) { res.status(401).json({ error: "登录已过期，请重新登录。" }); return; }
-    if (!arena.has(id) && arena.entrants >= maxTanks) { res.status(409).json({ error: "赛场的参赛名额已满。" }); return; }
-    const before = structuredClone(arena.save());
+    if (!programs.has(id) && programs.size >= maxTanks) { res.status(409).json({ error: "赛场的参赛名额已满。" }); return; }
+    const before = structuredClone(cleanArenaSnapshot());
     try {
+      programs.set(id, { id, code, version: 1 });
       const version = saveProgress(arena.round, () => {
         const version = store.saveTank(id, { code, tankName, label: label as TankLabel });
         arena.join(id);
         arena.resetAction(id);
+        if (previousTank?.code !== code) arena.resetCombat(id);
+        programs.set(id, { id, code, version });
+        syncSparringBot();
         return version;
       });
       programs.set(id, { id, code, version });
-    } catch (error) { arena = new Arena(before); throw error; }
+    } catch (error) {
+      if (!previousTank?.active) programs.delete(id);
+      arena = new Arena(before);
+      syncSparringBot();
+      throw error;
+    }
     sendScores();
+    sendFrame();
     res.json({ tank: store.tankProfile(id), score: store.personalScore(id) });
   } finally { editing.delete(id); }
 });
+
 function removeFromArena(id: number, change: () => boolean) {
-  const before = structuredClone(arena.save());
+  const before = structuredClone(cleanArenaSnapshot());
   try {
     const changed = saveProgress(arena.round, () => {
       if (!change()) return false;
@@ -180,10 +219,12 @@ function removeFromArena(id: number, change: () => boolean) {
       return true;
     });
     if (!changed) return false;
-  } catch (error) { arena = new Arena(before); throw error; }
+  } catch (error) { arena = new Arena(before); syncSparringBot(); throw error; }
   programs.delete(id);
+  syncSparringBot();
   bots.clearDiagnostics(id);
   sendScores();
+  sendFrame();
   return true;
 }
 
@@ -271,6 +312,7 @@ app.post("/api/admin/arena/reset", (req, res) => {
   store.resetRounds(next.save());
   bots.clearDiagnostics();
   arena = next;
+  syncSparringBot();
   strategyTime.clear();
   bots.close();
   marked.clear();
@@ -324,25 +366,30 @@ const simulation = setInterval(() => {
   lastPulse = now;
   while (remainder >= STEP_MS) {
     remainder -= STEP_MS;
+    const sparringMode = arena.has(SPARRING_BOT_ID);
     const change = arena.step(strategyVersion);
-    for (const id of change.participants) {
-      const active = strategyTime.get(id);
-      if (active) active.playedMs += STEP_MS;
-      else {
-        const version = strategyVersion(id);
-        if (version !== undefined) strategyTime.set(id, { id, version, playedMs: STEP_MS });
+    if (!sparringMode) {
+      for (const id of change.participants) {
+        const active = strategyTime.get(id);
+        if (active) active.playedMs += STEP_MS;
+        else {
+          const version = strategyVersion(id);
+          if (version !== undefined) strategyTime.set(id, { id, version, playedMs: STEP_MS });
+        }
       }
     }
-    const joined = change.participants.filter(id => !marked.has(id));
-    dirty ||= arena.running || arena.save().tanks.some(tank => !tank.hp);
+    const joined = sparringMode ? [] : change.participants.filter(id => !marked.has(id));
+    dirty ||= arena.running || arena.save().tanks.some(tank => !tank.hp && tank.id !== SPARRING_BOT_ID);
     if (joined.length || change.victims.length || change.closed || change.repositioned ||
         change.mapChanged || change.wallWarningChanged) {
-      saveProgress(change.playingRound, () => {
-        store.settle(change, joined);
-      });
-      for (const id of joined) marked.add(id);
+      if (!sparringMode) {
+        saveProgress(change.playingRound, () => {
+          store.settle(change, joined);
+        });
+        for (const id of joined) marked.add(id);
+      }
       if (change.closed) marked.clear();
-      if (change.closed || change.credited.length) sendScores(change.closed);
+      if (!sparringMode && (change.closed || change.credited.length)) sendScores(change.closed);
       if (change.mapChanged) broadcast({ type: "map", map: arena.map });
       if (change.mapChanged || change.wallWarningChanged) sendFrame();
       dirty = false;
@@ -365,12 +412,18 @@ const decisionLoop = setInterval(async () => {
   const round = decisionArena.round;
   const map = decisionArena.map;
   const lastReposition = decisionArena.lastReposition;
-  const batch = [...programs.values()];
+  const batch = decisionArena.has(SPARRING_BOT_ID)
+    ? [...programs.values(), SPARRING_BOT_PROGRAM]
+    : [...programs.values()];
   try {
     const { actions, readings } = await bots.decide(decisionArena.botWorld(), batch);
     if (arena !== decisionArena || map !== arena.map || lastReposition !== arena.lastReposition) return;
     const onTime = performance.now() - startedAt <= MAX_DECISION_BATCH_MS;
     for (const bot of batch) {
+      if (bot.id === SPARRING_BOT_ID) {
+        if (!arena.has(SPARRING_BOT_ID)) actions.delete(SPARRING_BOT_ID);
+        continue;
+      }
       if (programs.get(bot.id) !== bot) { actions.delete(bot.id); continue; }
       const reading = readings.get(bot.id);
       if (reading && round === arena.round) bots.record(bot, round, reading);
