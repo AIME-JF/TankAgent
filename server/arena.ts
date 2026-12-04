@@ -1,6 +1,6 @@
 import {
   BEACON_RULES, BOOST_BEACON_KINDS, DUEL_MOVEMENT_RADIUS, DUEL_STALEMATE_MS, encodeDecision, IDLE, MAP_RULES, MAP_THEMES, OBSERVER_INTERVAL_MS, OVERTIME_START_MS, packBuffTimers, PHYSICS, RESPAWN_MS, ROUND_MS, SHOT_EVENT, SPARRING_BOT_ID, WEAPON_KINDS, WEAPON_RULES,
-  type Action, type ArenaFrame, type ArenaMap, type Beacon, type BeaconBenefit, type BeaconKind, type BeaconPickupEvent, type BeaconPreview, type BotCombatStats, type BotWorld, type KillEvent, type LaserWarning, type MineBlast, type MineHazard, type Point, type ShotEvent, type ShotEventKind, type Wall, type WeaponKind,
+  type Action, type ArenaFrame, type ArenaMap, type Beacon, type BeaconBenefit, type BeaconKind, type BeaconPickupEvent, type BeaconPreview, type BotCombatStats, type BotWorld, type KillEvent, type LaserTrace, type LaserWarning, type MineBlast, type MineHazard, type Point, type ShotEvent, type ShotEventKind, type Wall, type WeaponKind,
 } from "../shared/protocol.js";
 import { applyWallShift, circleContact, CONTACT_EPSILON, includeContact, initialMap, mapContact, needsImmediateTerrainUpdate, needsTerrainUpdate,
   nudgePoint, obstructed, planWallShift, redirect, touches, updateRoundTerrain, wallDistance, type TerrainOccupant, type WallShift } from "./map.js";
@@ -110,6 +110,10 @@ function distanceSquared(a: Point, b: Point) {
   return (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 }
 
+function targetContact(start: Point, delta: Point, tank: Tank, radius: number) {
+  return distanceSquared(start, tank) <= radius ** 2 ? 0 : circleContact(start, delta, tank, radius, true)?.at;
+}
+
 function duelMotion(trajectory: DuelSample[], index: 0 | 1) {
   const first = trajectory[0].points[index];
   let previous = first;
@@ -191,7 +195,7 @@ export class Arena {
   private lasers: ChargedLaser[];
   private readonly mines: Map<number, PlacedMine>;
   private readonly scatterHits = new Map<number, Set<number>>();
-  private laserTraces: { line: Omit<LaserWarning, "remainingMs">; expiresAt: number }[] = [];
+  private laserTraces: { line: Omit<LaserTrace, "remainingMs">; expiresAt: number }[] = [];
   private mineBlasts: { blast: Omit<MineBlast, "remainingMs">; expiresAt: number }[] = [];
   map: ArenaMap;
 
@@ -206,7 +210,10 @@ export class Arena {
     this.firstRoundCombatId = this.nextShotId;
     this.shots = saved?.shots ?? [];
     this.lasers = saved?.lasers ?? [];
-    this.mines = new Map(saved?.mines?.map(mine => [mine.ownerId, mine]));
+    const roundEndMs = this.round * ROUND_MS;
+    this.mines = new Map((saved?.mines ?? [])
+      .filter(mine => mine.expiresAtMs > this.elapsedMs)
+      .map(mine => [mine.ownerId, { ...mine, expiresAtMs: roundEndMs }]));
     for (const [id, hits] of saved?.scatterHits ?? []) this.scatterHits.set(id, new Set(hits));
     const pending = saved?.pendingWallShift;
     if (pending && pending.applyAtMs > this.elapsedMs && pending.applyAtMs <= this.round * ROUND_MS
@@ -470,6 +477,11 @@ export class Arena {
     }
     const terrainChange = this.advanceTerrain(before, closed);
     const mapChanged = terrainChange === "map";
+    if (mapChanged) {
+      for (const [owner, mine] of this.mines) {
+        if (obstructed(this.map, mine.x, mine.y, 0)) this.mines.delete(owner);
+      }
+    }
     return { playingRound, participants, closed, hasFullRoundStats, hasFullEloStats, mapChanged,
       wallWarningChanged: terrainChange === "warning", victims, credited, repositioned };
   }
@@ -971,9 +983,9 @@ export class Arena {
       else clearWeapon(tank);
     }
     if (weapon === "laser") {
-      const { range, warningMs } = WEAPON_RULES.laser;
+      const { range, warningMs, maxBounces } = WEAPON_RULES.laser;
       const origin = { x: tank.x, y: tank.y };
-      const path = planLaserPath(this.map, origin, { x: dx, y: dy }, range);
+      const path = planLaserPath(this.map, origin, { x: dx, y: dy }, range, maxBounces);
       const end = path[1] ?? origin;
       this.lasers.push({
         id: this.nextShotId++, ownerId: tank.id, strategyVersion, ...origin,
@@ -983,10 +995,9 @@ export class Arena {
       return;
     }
     if (weapon === "mine") {
-      const { armMs, lifetimeMs } = WEAPON_RULES.mine;
       this.mines.set(tank.id, {
         id: this.nextShotId++, ownerId: tank.id, strategyVersion, x: tank.x, y: tank.y,
-        armAtMs: this.elapsedMs + armMs, expiresAtMs: this.elapsedMs + lifetimeMs,
+        armAtMs: this.elapsedMs + WEAPON_RULES.mine.armMs, expiresAtMs: this.round * ROUND_MS,
       });
       this.ensureCombat(tank.id).shotsFired++;
       return;
@@ -1090,25 +1101,30 @@ export class Arena {
 
   private fireLaser(laser: ChargedLaser, tanks: Tank[], combat: StepCombat) {
     const line = this.laserLine(laser);
+    const hit = new Set<number>();
+    const impacts: Point[] = [];
+    const { traceMs } = WEAPON_RULES.laser;
     for (let index = 1; index < line.path.length; index++) {
       const start = line.path[index - 1], end = line.path[index];
       const delta = { x: end.x - start.x, y: end.y - start.y };
       if (Math.hypot(delta.x, delta.y) <= CONTACT_EPSILON) continue;
-      const target = this.firstTarget(start, delta, tanks, tankRadius, laser.ownerId, 1 - CONTACT_EPSILON);
-      if (!target) continue;
-      const impact = { x: start.x + delta.x * target.at, y: start.y + delta.y * target.at };
-      line.path = [...line.path.slice(0, index), impact];
-      if (index === 1) {
-        line.endX = impact.x;
-        line.endY = impact.y;
+      const contacts: { tank: Tank; at: number }[] = [];
+      for (const tank of tanks) {
+        if (!tank.hp || tank.id === laser.ownerId || hit.has(tank.id)) continue;
+        const at = targetContact(start, delta, tank, tankRadius);
+        if (at !== undefined && at < 1 - CONTACT_EPSILON) contacts.push({ tank, at });
       }
-      this.recordHit(laser);
-      this.damageTank(target.tank, laser, combat, index > 1, "laser");
-      break;
+      contacts.sort((a, b) => a.at - b.at || a.tank.id - b.tank.id);
+      for (const { tank, at } of contacts) {
+        hit.add(tank.id);
+        impacts.push({ x: start.x + delta.x * at, y: start.y + delta.y * at });
+        this.damageTank(tank, laser, combat, index > 1, "laser");
+      }
     }
+    if (hit.size) this.recordHit(laser);
     const now = performance.now();
     this.laserTraces = this.laserTraces.filter(trace => trace.expiresAt > now);
-    this.laserTraces.push({ line, expiresAt: now + WEAPON_RULES.laser.traceMs });
+    this.laserTraces.push({ line: { ...line, impacts }, expiresAt: now + traceMs });
   }
 
   private mineCanReach(mine: PlacedMine, tank: Tank, radius: number) {
@@ -1135,7 +1151,8 @@ export class Arena {
   }
 
   private damageTank(tank: Tank, source: DamageSource, combat: StepCombat, bounced: boolean, weapon?: WeaponKind) {
-    const remainingHp = --tank.hp;
+    const damage = weapon === "laser" ? WEAPON_RULES.laser.damage : 1;
+    const remainingHp = tank.hp = Math.max(0, tank.hp - damage);
     if (remainingHp <= hitPoints) tank.shieldMs = 0;
     if (remainingHp > 0) return;
 
@@ -1175,14 +1192,15 @@ export class Arena {
       event.push(attackerStreak, endedStreak);
     }
     this.recentKills.unshift({ event, expiresAt: performance.now() + KILL_FEED_MS });
-    if (this.recentKills.length > KILL_FEED_LIMIT) this.recentKills.length = KILL_FEED_LIMIT;
+    const limit = Math.max(KILL_FEED_LIMIT, this.entrants);
+    if (this.recentKills.length > limit) this.recentKills.length = limit;
   }
 
   private firstTarget(start: Point, delta: Point, tanks: readonly Tank[], radius: number, ignoredId?: number, limit = Infinity) {
     let first: { tank: Tank; at: number } | undefined;
     for (const tank of tanks) {
       if (!tank.hp || tank.id === ignoredId) continue;
-      const at = distanceSquared(start, tank) <= radius ** 2 ? 0 : circleContact(start, delta, tank, radius, true)?.at;
+      const at = targetContact(start, delta, tank, radius);
       if (at !== undefined && at < (first?.at ?? limit)) first = { tank, at };
     }
     return first;

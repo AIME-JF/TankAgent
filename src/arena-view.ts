@@ -1,7 +1,7 @@
 import {
   BEACON_RULES, frameTime, MAP_RULES, OBSERVER_INTERVAL_MS, PHYSICS, SHOT_EVENT, SPARRING_BOT_COLOR, SPARRING_BOT_ID, SPARRING_BOT_NAME, unpackBuffTimers,
-  WEAPON_NAMES, WEAPON_RULES, type ArenaFrame, type ArenaMap, type Beacon, type BeaconPreview, type LaserWarning, type MineBlast, type MineHazard,
-  type Point, type Score, type TankFrame, type WallChangeNotice, type WeaponKind,
+  WEAPON_NAMES, WEAPON_RULES, type ArenaFrame, type ArenaMap, type Beacon, type BeaconPreview, type LaserTrace, type LaserWarning,
+  type MineBlast, type MineHazard, type Point, type Score, type TankFrame, type WallChangeNotice, type WeaponKind,
 } from "../shared/protocol.js";
 import { BeaconPickups } from "./beacon-pickups.js";
 import type { SoundEngine } from "./sound.js";
@@ -11,6 +11,10 @@ function clamp01(value: number) { return Math.max(0, Math.min(1, value)); }
 
 function laserPath(laser: LaserWarning) {
   return laser.path && laser.path.length > 1 ? laser.path : undefined;
+}
+
+function laserTraceImpacts(trace: LaserTrace): readonly Point[] {
+  return trace.impacts ?? [laserPath(trace)?.at(-1) ?? { x: trace.endX, y: trace.endY }];
 }
 
 type ShotPoint = [timeMs: number, x: number, y: number];
@@ -510,7 +514,7 @@ export class ArenaView {
 
     for (const laser of current.laserTraces ?? []) {
       if (previous.laserTraces?.some(trace => trace.id === laser.id)) continue;
-      endImpacts.push(laserPath(laser)?.at(-1) ?? { x: laser.endX, y: laser.endY });
+      endImpacts.push(...laserTraceImpacts(laser));
       this.sound?.playFire();
     }
     for (const blast of current.mineBlasts ?? []) {
@@ -1240,13 +1244,13 @@ export class ArenaView {
     }
     for (const trace of frame.laserTraces ?? []) {
       if (trace.remainingMs <= advance) continue;
-      this.drawLaser(trace, scale, advance, false);
+      this.drawLaser(trace, scale, advance, false, laserTraceImpacts(trace));
       active = true;
     }
     return animate && active;
   }
 
-  private drawLaser(laser: LaserWarning, scale: number, advance: number, warning: boolean) {
+  private drawLaser(laser: LaserWarning, scale: number, advance: number, warning: boolean, impacts?: readonly Point[]) {
     const { ctx, colors } = this;
     const path = laserPath(laser);
     const origin = path?.[0] ?? laser;
@@ -1271,23 +1275,30 @@ export class ArenaView {
       ctx.setLineDash([]);
       ctx.beginPath();
       ctx.arc(origin.x, origin.y, 5 / scale, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - left));
-      if (path && path.length > 2) {
-        const bend = path[1];
+      if (path) {
         const bendRadius = 3 / scale;
-        ctx.moveTo(bend.x + bendRadius, bend.y);
-        ctx.arc(bend.x, bend.y, bendRadius, 0, Math.PI * 2);
+        for (let index = 1; index < path.length - 1; index++) {
+          const bend = path[index];
+          ctx.moveTo(bend.x + bendRadius, bend.y);
+          ctx.arc(bend.x, bend.y, bendRadius, 0, Math.PI * 2);
+        }
       }
       ctx.stroke();
     } else {
       ctx.strokeStyle = "#fff5fb";
       ctx.lineWidth = 1.4 / scale;
       ctx.stroke();
-      const impact = path?.at(-1);
-      ctx.globalAlpha = left * 0.85;
-      ctx.fillStyle = colors.laser;
-      ctx.beginPath();
-      ctx.arc(impact?.x ?? laser.endX, impact?.y ?? laser.endY, (2 + 2 * left) / scale, 0, Math.PI * 2);
-      ctx.fill();
+      if (impacts?.length) {
+        const impactRadius = (2 + 2 * left) / scale;
+        ctx.globalAlpha = left * 0.85;
+        ctx.fillStyle = colors.laser;
+        ctx.beginPath();
+        for (const impact of impacts) {
+          ctx.moveTo(impact.x + impactRadius, impact.y);
+          ctx.arc(impact.x, impact.y, impactRadius, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
     }
     ctx.restore();
   }

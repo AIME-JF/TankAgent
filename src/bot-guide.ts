@@ -154,7 +154,7 @@ export function guide(maxTanks: number): GuideSection[] {
       lines: [
         `无需登录即可观战。登录后每人可提交一台坦克，当前赛场上限为 ${maxTanks} 台。坦克由策略控制，关闭网页或退出登录后仍会参赛。主动退场会保留算法与战绩，重新提交可入场。`,
         `每场累计 ${ROUND_MS / 1000} 秒有效对战时间。至少两台已入场坦克时推进计时，复活中的坦克也算在场。少于两台时暂停，人数恢复后续计。下一场编号递增，血量、复活倒计时和装填状态延续。`,
-        `坦克初始有 ${p.hitPoints} 点生命，每次中弹扣 1 点，击毁后 ${RESPAWN_MS / 1000} 秒复活并回满血。复活计时在比赛暂停时也会继续。重生点会优先避开敌方直射视线、炮口瞄准锥与飞行弹道，倾向贴近掩体掩护并朝向通畅方向。`,
+        `坦克初始有 ${p.hitPoints} 点生命，普通炮弹单次命中扣 1 点，击毁后 ${RESPAWN_MS / 1000} 秒复活并回满血。复活计时在比赛暂停时也会继续。重生点会优先避开敌方直射视线、炮口瞄准锥与飞行弹道，倾向贴近掩体掩护并朝向通畅方向。`,
         `双车对战时，赛场用连续 ${DUEL_STALEMATE_MS / 1000} 秒的轨迹判断僵局。如果双方都困在小范围，或一台几乎不动、另一台在附近反复绕行，赛场会重排位置并清空在途炮弹。持续接近、受伤或在无遮挡的情况下有炮弹擦近对手会延后重排。血量与计时保留，重排不计击杀。`,
       ],
     },
@@ -179,7 +179,7 @@ export function guide(maxTanks: number): GuideSection[] {
         "换墙预告期间，wallChange 为 { remove, add, remainingMs }。remove 和 add 是将撤下、将出现的墙位，remainingMs 是预告剩余的有效对战毫秒数。实际碰撞使用 map.walls。",
         "beacon 是离当前坦克最近的在场信标，格式为 { x, y, radius, kind?, remainingMs?, lifetimeMs? }，无信标时为 null。kind 取 'weapon'、'shield'、'overdrive' 或 'ricochet'，remainingMs 和 lifetimeMs 分别是消散前剩余时间和总寿命，单位为毫秒。beaconPreview 是最近的落点预告，格式为 { x, y, radius, kind, remainingMs }，remainingMs 表示距刷新还有多久。",
         "beacons 和 beaconPreviews 是可选数组，包含全部在场信标和落点预告，元素格式与单对象字段相同。可用 beacons ?? (beacon ? [beacon] : []) 兼容旧快照，预告数组也可同样回退。存活坦克进入信标半径加坦克半径的范围，且拾取冷却已结束时可以拾取。同一步有多台合格坦克触及时，离信标中心最近的优先。",
-        "laserWarnings 为可选数组，每项为 { id, ownerId, x, y, endX, endY, remainingMs, path? }。remainingMs 是距发射的剩余毫秒数。path 含起点和终点，反弹时两者之间还包含反射点。endX 和 endY 始终为首段终点。mines 为可选数组，每项为 { id, ownerId, x, y, triggerRadius, blastRadius, armedInMs, remainingMs }。armedInMs 为 0 表示地雷已武装，remainingMs 是其消散前的剩余毫秒数。可用 laserWarnings ?? [] 和 mines ?? [] 兼容旧快照。",
+        "laserWarnings 为可选数组，每项为 { id, ownerId, x, y, endX, endY, remainingMs, path? }。remainingMs 是距发射的剩余毫秒数。path 依次含起点、零到两个反射点和终点，请逐段判断危险。endX 和 endY 始终为首段终点。mines 为可选数组，每项为 { id, ownerId, x, y, triggerRadius, blastRadius, armedInMs, remainingMs }。armedInMs 为 0 表示地雷已武装，remainingMs 是距本场结束的剩余有效对战毫秒数，地雷可提前引爆或被清除。可用 laserWarnings ?? [] 和 mines ?? [] 兼容旧快照。",
         "旧策略可以继续使用原有字段参赛。overdriveMs、ricochetMs 和 shieldMs 分别是狂暴超载、高能折射和能量护盾的剩余毫秒数。",
         "比赛计时、排行榜、私有诊断和历史策略仅供页面查看，state 只提供上述战场数据。策略可以依据当前状态做决策。",
         "始终返回 { move, turn, fire }。move 只取 -1（后退）、0（停）、1（前进）；turn 只取 -1（逆时针转）、0（不转）、1（顺时针转）；fire 必须是布尔值。可以在同一动作中移动、转向和请求开火。",
@@ -205,8 +205,8 @@ export function guide(maxTanks: number): GuideSection[] {
         `武器与增益在双点模式下共用 ${BEACON_RULES.multiPickupCooldownMs / 1000} 秒拾取冷却。拾取武器时随机获得散弹、激光或地雷。每车可持一种武器，装填就绪后开火消耗 1 次。持有武器期间仍可拾取增益。阵亡会丢失剩余次数，新一场清除持有和在场的武器。`,
         `护盾整备（shield）为受伤坦克恢复 1 点，满血时加第 ${BEACON_RULES.maxShieldHp} 点血持续 ${BEACON_RULES.shieldMs / 1000} 秒并清空装填。狂暴超载（overdrive）清空装填，在 ${BEACON_RULES.overdriveMs / 1000} 秒内装填耗时减半、移速提高 22%。高能折射（ricochet）清空装填，在 ${BEACON_RULES.ricochetMs / 1000} 秒内使普通弹速提到 ${BEACON_RULES.ricochetSpeed}，最多反弹 ${BEACON_RULES.ricochetBounces} 次。`,
         `散弹（scatter）可用 ${scatter.ammo} 发，每发沿炮口方向及左右各 ${scatter.spread} 弧度发射三颗子弹，速度 ${p.shotSpeed} 单位/秒，各飞行最多 ${scatter.lifetimeMs} 毫秒、最多反弹 ${scatter.maxBounces} 次。每发齐射对同一目标最多造成 1 点伤害，反弹后可能打中自己。炮口被挡也会消耗 1 发。`,
-        `激光（laser）可用 ${laser.ammo} 发，固定起始位置和朝向，蓄力 ${laser.warningMs} 毫秒后沿预警路径发射，全程最多 ${laser.range}，最多反弹 ${laser.maxBounces} 次。沿折线命中的第一辆敌车受 1 点伤害。换墙时实击始终限于已预警的路径。蓄力期间可移动，阵亡会取消发射。`,
-        `地雷（mine）可布放 ${mine.ammo} 次，每车同时只能放一枚，新雷替换旧雷。地雷放在车脚下，${mine.armMs / 1000} 秒后武装，放置后最多存在 ${mine.lifetimeMs / 1000} 秒。无遮挡敌车进入 ${mine.triggerRadius} 单位触发爆炸。${mine.blastRadius} 单位内未被墙挡住的敌车各受 1 点伤害。`,
+        `激光（laser）可用 ${laser.ammo} 发，固定起始位置和朝向，蓄力 ${laser.warningMs} 毫秒后沿预警路径发射。各段共用 ${laser.range} 单位射程，最多反弹 ${laser.maxBounces} 次。光束穿过坦克，路径上的敌车各受 ${laser.damage} 点伤害，同一辆车跨段相交时仍只结算一次。敌车无法挡住后车的激光伤害。换墙可截短已预警的光路。蓄力期间可移动，阵亡会取消发射。`,
+        `地雷（mine）可布放 ${mine.ammo} 次，每车同时只能放一枚，新雷替换旧雷。地雷放在车脚下，${mine.armMs / 1000} 秒后武装，最久保留到本场结束，布雷者阵亡后仍有效。退场或新墙盖住雷点时清除。无遮挡敌车进入 ${mine.triggerRadius} 单位触发爆炸。${mine.blastRadius} 单位内未被墙挡住的敌车各受 1 点伤害。`,
       ],
     },
     {
